@@ -48,8 +48,20 @@ MAX_LINES = 200
 MAX_LINE_CHARS = 2000
 PHONON_MODEL = "hf://gradium/phonon-40m-no"
 CARAMEL_FILES = ("config.json", "tokenizer.json", "voices.safetensors", "model.safetensors", "vocoder.safetensors")
-# Runs in a child, because huggingface_hub reads HF_HUB_OFFLINE once, at import.
-FETCH = "import sys; from huggingface_hub import snapshot_download as d; d(sys.argv[1], revision=sys.argv[2] or None)"
+# Runs in a child, because huggingface_hub reads HF_HUB_OFFLINE once, at import. It looks before it fetches:
+# a repo of some other kind of model is refused before its gigabytes are downloaded.
+FETCH = """
+import json, sys
+from huggingface_hub import HfApi, hf_hub_download, snapshot_download
+repo, rev, files = sys.argv[1], sys.argv[2] or None, sys.argv[3:]
+if files:
+    missing = sorted(set(files) - set(HfApi().list_repo_files(repo, revision=rev)))
+    if missing:
+        sys.exit(f"not Caramel-2 weights: {repo} has no {', '.join(missing)}")
+elif not {"flow_lm", "mimi"} & set(json.load(open(hf_hub_download(repo, "config.json", revision=rev)))):
+    sys.exit(f"not a Phonon model: the config.json of {repo} describes another kind")
+snapshot_download(repo, revision=rev, allow_patterns=files or None)
+"""
 # launchd has no HF token for the gated repo, so read the cache setup fills from a logged-in shell.
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 VOICES = {"f": "f", "female": "f", "caramel-2-female": "f", "m": "m", "male": "m", "caramel-2-male": "m"}
@@ -163,6 +175,9 @@ def save_settings(changes: dict) -> dict:
     with SETTINGS_LOCK:
         text = CONFIG.read_text() if CONFIG.is_file() else "# cj-tts: local overlay\n"
         for key, value in parsed.items():
+            if value == "":  # back to the default model: no line
+                text = re.sub(rf"^{key}:.*\n?", "", text, flags=re.M)
+                continue
             line = f"{key}: {'on' if value is True else 'off' if value is False else value}"
             text, n = re.subn(rf"^{key}:.*$", lambda _: line, text, count=1, flags=re.M)  # a path is not a template
             if not n:
@@ -359,10 +374,14 @@ class Speaker:
         def download():  # not on the generator thread: speech goes on meanwhile
             # shortcut: the whole repo, no progress. Fetch only the files the runtime reads if repos grow large.
             repo, _, rev = spec[5:].partition("@")
-            r = subprocess.run([sys.executable, "-c", FETCH, repo, rev], env={**os.environ, "HF_HUB_OFFLINE": "0"},
-                               capture_output=True, text=True)
+            r = subprocess.run([sys.executable, "-c", FETCH, repo, rev, *(CARAMEL_FILES if lang == "en" else ())],
+                               env={**os.environ, "HF_HUB_OFFLINE": "0"}, capture_output=True, text=True)
             if r.returncode:  # the load still gets its try: the repo may be in the cache already
-                job["fetch_error"] = (r.stderr.strip().splitlines() or ["download failed"])[-1]
+                why = "the download was stopped" if r.returncode < 0 else (r.stderr.strip().splitlines() or ["download failed"])[-1]
+                if re.search(r"gated|restricted|log in|password|401|403", why, re.I):
+                    # launchd gives this daemon no Hugging Face token; a logged-in shell fills the same cache.
+                    why += f" Run `hf download {repo}` in a logged-in shell, then choose the model again."
+                job["fetch_error"] = why
             self.busy[lang] = "loading"
             self._status_changed()
             self.jobs.put(job)
@@ -431,8 +450,8 @@ class Speaker:
             mx.clear_cache()
             log(f"{lang} model: {op} {spec}".rstrip())
         except Exception as exc:  # the model that was there stays, and so does the setting
-            self.errors[lang] = " ".join(f"{exc} {job.get('fetch_error', '')}".split())[:400]
-            log(f"{lang} model: {op} {spec} failed: {self.errors[lang]}")
+            self.errors[lang] = " ".join(str(job.get("fetch_error") or exc).split())[:400]  # the download's reason is the cause
+            log(f"{lang} model: {op} {spec} failed: {self.errors[lang]}" + (f" ({exc})" if "fetch_error" in job else ""))
         self.busy[lang] = ""
         self._status_changed()
 
