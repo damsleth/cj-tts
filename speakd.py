@@ -5,7 +5,9 @@ POST /say      {"lines":[{"text","voice","tone","lang"}], "gap":0.4, "interrupt"
 POST /render   same body plus "out": "/abs/path.wav"; renders into one file, blocks until done -> 200 {"path","seconds"}
 POST /stop     stop playback, clear the queue
 POST /pause    silence now; POST /resume starts again at the sentence that was cut off
-GET  /status   {"enabled","speaking","paused","queued","loaded":{"en","no"},"job"}
+POST /load     {"lang"} load that language's model now; POST /unload {"lang"} frees it -> 202
+POST /model    {"lang","model"} switch a language to other weights: a folder, a Hugging Face repo, or "" for the default
+GET  /status   {"enabled","speaking","paused","queued","loaded":{"en","no"},"models":{"en","no"},"job"}
 GET|POST /settings   the speech settings in ~/.config/cj-skills/cj-tts.md
 GET  /events   server-sent events for a UI: what is being said and when it becomes audible
 
@@ -45,6 +47,9 @@ MAX_REQUEST_BYTES = 1_000_000
 MAX_LINES = 200
 MAX_LINE_CHARS = 2000
 PHONON_MODEL = "hf://gradium/phonon-40m-no"
+CARAMEL_FILES = ("config.json", "tokenizer.json", "voices.safetensors", "model.safetensors", "vocoder.safetensors")
+# Runs in a child, because huggingface_hub reads HF_HUB_OFFLINE once, at import.
+FETCH = "import sys; from huggingface_hub import snapshot_download as d; d(sys.argv[1], revision=sys.argv[2] or None)"
 # launchd has no HF token for the gated repo, so read the cache setup fills from a logged-in shell.
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 VOICES = {"f": "f", "female": "f", "caramel-2-female": "f", "m": "m", "male": "m", "caramel-2-male": "m"}
@@ -89,13 +94,29 @@ def _choice(*allowed):
 def _speed(v):
     if isinstance(v, bool) or not 0.5 <= float(v) <= 2.0:
         raise ValueError("must be 0.5 to 2.0")
-    return float(v)
+    return round(float(v), 2)
 
 
 def _volume(v):
     if isinstance(v, bool) or not 0 <= int(v) <= 100:
         raise ValueError("must be 0 to 100")
     return int(v)
+
+
+def _model_spec(v):
+    """A model location: "" for the default, hf://owner/name[@revision], or an absolute path."""
+    v = str(v or "").strip()
+    if not v:
+        return ""
+    if re.search(r"[\x00-\x1f]", v):
+        raise ValueError("must be one line")
+    if v[0] in "/~":
+        return str(Path(v).expanduser())
+    m = re.fullmatch(r"(?:hf://|https?://(?:www\.)?huggingface\.co/)?([\w.-]+/[\w.-]+?)"
+                     r"(?:@([\w.-]+)|/(?:tree|blob|resolve)/([\w.-]+)(?:/.*)?)?/?", v)
+    if not m:
+        raise ValueError("must be a Hugging Face repo (owner/name or its URL) or an absolute path")
+    return f"hf://{m[1]}" + (f"@{m[2] or m[3]}" if m[2] or m[3] else "")
 
 
 SETTINGS = {  # key: (default, parser)
@@ -106,8 +127,10 @@ SETTINGS = {  # key: (default, parser)
     "voice": ("f", _choice("f", "m")),
     "speed": (1.0, _speed),
     "volume": (100, _volume),
+    "model_en": ("", _model_spec),  # written by POST /model, after the model has loaded and spoken
+    "model_no": ("", _model_spec),
 }
-SETTING_LINE = re.compile(rf"^({'|'.join(SETTINGS)}):[ \t]*(\S*)", re.M)
+SETTING_LINE = re.compile(rf"^({'|'.join(SETTINGS)}):[ \t]*(.*)$", re.M)
 SETTINGS_LOCK = threading.Lock()
 
 
@@ -118,6 +141,8 @@ def load_settings() -> dict:
     except OSError:
         return out
     for key, raw in reversed(SETTING_LINE.findall(text)):  # the first line of a repeated key wins, as in save
+        if not key.startswith("model_"):  # a path may hold spaces; the other values are one word
+            raw = (raw.split() or [""])[0]
         try:
             out[key] = SETTINGS[key][1](raw)
         except ValueError:
@@ -139,7 +164,7 @@ def save_settings(changes: dict) -> dict:
         text = CONFIG.read_text() if CONFIG.is_file() else "# cj-tts: local overlay\n"
         for key, value in parsed.items():
             line = f"{key}: {'on' if value is True else 'off' if value is False else value}"
-            text, n = re.subn(rf"^{key}:.*$", line, text, count=1, flags=re.M)
+            text, n = re.subn(rf"^{key}:.*$", lambda _: line, text, count=1, flags=re.M)  # a path is not a template
             if not n:
                 text = text.rstrip("\n") + f"\n{line}\n"
         target = CONFIG.resolve()  # write through a dotfiles symlink, not over it
@@ -221,8 +246,9 @@ class Speaker:
         self.current = None         # the job being played, with "index" of the segment in the model
         self.replies = {}           # source -> (text, time) of its last reply
         self.ids = itertools.count(1)
-        self.engine = None
-        self.phonon = None
+        self.models = {"en": None, "no": None}  # CaramelEngine, ptts.TTS; owned by the generator thread
+        self.busy = {"en": "", "no": ""}        # "downloading", "loading" or "unloading" while a model request runs
+        self.errors = {"en": "", "no": ""}      # why the last model request failed
         self.player = None
         self.paused_at = None
         self.pause_pos = 0.0        # seconds of the player's audio that had been heard when it was paused
@@ -269,14 +295,19 @@ class Speaker:
         with self.lock:
             self.epoch += 1
             self.waiting.clear()
+            ops = []
             while True:
                 try:  # the generator thread takes jobs without this lock, so empty() proves nothing
-                    render = self.jobs.get_nowait()["render"]
+                    job = self.jobs.get_nowait()
                 except queue.Empty:
                     break
-                if render:  # release the waiting /render request
-                    render[2]["error"] = "stopped"
-                    render[1].set()
+                if "op" in job:
+                    ops.append(job)  # a model request is not speech: it outlives a stop
+                elif job["render"]:  # release the waiting /render request
+                    job["render"][2]["error"] = "stopped"
+                    job["render"][1].set()
+            for job in ops:
+                self.jobs.put(job)
             if self.player:
                 self.player.proc.kill()
             self.paused_at = None
@@ -306,14 +337,48 @@ class Speaker:
                 self.hub.emit("resumed", shift=round(shift, 3))
         self._status_changed()
 
+    def model_op(self, op: str, lang: str, spec: str = ""):
+        """Queue a load, unload or model change for the generator thread; the outcome arrives in the status.
+        Raises ValueError on bad input and RuntimeError while that language's last request still runs."""
+        if lang not in self.models:
+            raise ValueError("lang must be en or no")
+        path = Path(spec)
+        if path.is_absolute() and path.is_file() and not (lang == "no" and path.name == "config.json"):
+            spec = str(path.parent)  # a file picked inside the model's folder
+        fetch = op == "model" and spec.startswith("hf://")
+        with self.lock:
+            if self.busy[lang]:
+                raise RuntimeError(f"still {self.busy[lang]} the {lang} model")
+            self.busy[lang] = "downloading" if fetch else "unloading" if op == "unload" else "loading"
+            self.errors[lang] = ""
+        self._status_changed()
+        job = {"op": op, "lang": lang, "spec": spec, "render": None}
+        if not fetch:
+            return self.jobs.put(job)
+
+        def download():  # not on the generator thread: speech goes on meanwhile
+            # shortcut: the whole repo, no progress. Fetch only the files the runtime reads if repos grow large.
+            repo, _, rev = spec[5:].partition("@")
+            r = subprocess.run([sys.executable, "-c", FETCH, repo, rev], env={**os.environ, "HF_HUB_OFFLINE": "0"},
+                               capture_output=True, text=True)
+            if r.returncode:  # the load still gets its try: the repo may be in the cache already
+                job["fetch_error"] = (r.stderr.strip().splitlines() or ["download failed"])[-1]
+            self.busy[lang] = "loading"
+            self._status_changed()
+            self.jobs.put(job)
+        threading.Thread(target=download, daemon=True).start()
+
     def status(self) -> dict:
-        job = self.current
+        job, settings = self.current, load_settings()
         return {
-            "enabled": load_settings()["enabled"],
+            "enabled": settings["enabled"],
             "speaking": job is not None,
             "paused": self.paused_at is not None,
             "queued": len(self.waiting),
-            "loaded": {"en": self.engine is not None, "no": self.phonon is not None},
+            "loaded": {lang: m is not None for lang, m in self.models.items()},
+            "models": {lang: {"model": settings[f"model_{lang}"], "error": self.errors[lang],
+                              "state": self.busy[lang] or ("loaded" if m is not None else "unloaded")}
+                       for lang, m in self.models.items()},
             "job": job and {"job": job["id"], "source": job["source"], "lang": job["segments"][0]["lang"],
                             "voice": job["segments"][0]["voice"], "text": job["segments"][job.get("index", 0)]["text"]},
         }
@@ -329,14 +394,16 @@ class Speaker:
             try:
                 job = self.jobs.get(timeout=5)
             except queue.Empty:
-                if (self.engine is not None or self.phonon is not None) and time.monotonic() - last_used > self.idle:
-                    self.engine = self.phonon = None
+                if any(m is not None for m in self.models.values()) and time.monotonic() - last_used > self.idle:
+                    self.models = dict.fromkeys(self.models)
                     gc.collect()
                     mx.clear_cache()
                     log(f"unloaded after {self.idle:.0f}s idle, active memory {mx.get_active_memory() / 1e9:.2f} GB")
                     self._status_changed()
                 continue
-            if job["render"]:
+            if "op" in job:
+                self._op(job)
+            elif job["render"]:
                 self._render(job)
             else:
                 with self.lock:
@@ -345,29 +412,73 @@ class Speaker:
                 self._play(job)
             last_used = time.monotonic()
 
-    def _caramel(self):
-        if self.engine is None:
-            t0 = time.perf_counter()
-            self.engine = CaramelEngine()
-            log(f"caramel loaded in {time.perf_counter() - t0:.1f}s")
-            self._status_changed()
-        return self.engine
+    def _op(self, job: dict):
+        op, lang, spec = job["op"], job["lang"], job["spec"]
+        try:
+            if op == "load":
+                self._model(lang)
+            elif op == "unload":
+                self.models[lang] = None
+            else:
+                model = self._build(lang, spec)
+                # Say a word with both voices: weights that lack them must fail here, not in the middle of a reply.
+                for voice in "fm":
+                    for _ in self._stream({"lang": lang, "say": "Hi.", "voice": voice, "tone": "normal"}, model):
+                        pass
+                self.models[lang] = model
+                self.hub.emit("settings", settings=save_settings({f"model_{lang}": spec}))
+            gc.collect()
+            mx.clear_cache()
+            log(f"{lang} model: {op} {spec}".rstrip())
+        except Exception as exc:  # the model that was there stays, and so does the setting
+            self.errors[lang] = " ".join(f"{exc} {job.get('fetch_error', '')}".split())[:400]
+            log(f"{lang} model: {op} {spec} failed: {self.errors[lang]}")
+        self.busy[lang] = ""
+        self._status_changed()
 
-    def _phonon(self):
-        if self.phonon is None:
-            import ptts  # only Norwegian needs it
-            t0 = time.perf_counter()
-            ptts.set_num_threads(4)  # the one-thread-per-core default is slower for a single stream
-            self.phonon = ptts.TTS(PHONON_MODEL, lang="no")
-            log(f"phonon loaded in {time.perf_counter() - t0:.1f}s")
-            self._status_changed()
-        return self.phonon
+    def _build(self, lang: str, spec: str):
+        """Load the model `spec` names ("" is the default); raises with a message meant for the user."""
+        if lang == "en":
+            if not spec:
+                return CaramelEngine()
+            if spec.startswith("hf://"):
+                from huggingface_hub import snapshot_download
+                repo, _, rev = spec[5:].partition("@")
+                spec = snapshot_download(repo, revision=rev or None, local_files_only=True)
+            missing = [f for f in CARAMEL_FILES if not (Path(spec) / f).is_file()]
+            if missing:  # also what a folder macOS keeps this daemon out of looks like
+                raise ValueError(f"not Caramel-2 weights: cannot read {', '.join(missing)} in {spec}")
+            return CaramelEngine(Path(spec))
+        import ptts  # only Norwegian needs it
+        ptts.set_num_threads(4)  # the one-thread-per-core default is slower for a single stream
+        model = ptts.TTS(spec or PHONON_MODEL, lang="no")
+        if model.sample_rate * 2 != SAMPLE_RATE:
+            raise ValueError(f"a {model.sample_rate} Hz model; this daemon resamples 24 kHz Phonon output only")
+        if model.languages and "no" not in model.languages:
+            raise ValueError(f"speaks {', '.join(model.languages)}, not Norwegian")
+        return model
 
-    def _stream_phonon(self, seg: dict):
+    def _model(self, lang: str):
+        if self.models[lang] is None:
+            t0, spec = time.perf_counter(), load_settings()[f"model_{lang}"]
+            try:
+                self.models[lang] = self._build(lang, spec)
+            except Exception as exc:
+                if not spec:
+                    raise
+                # A chosen model that has since gone missing must not silence speech.
+                self.errors[lang] = f"{exc}; speaking with the default model"[:400]
+                log(f"{lang} model {spec} failed: {exc}")
+                self.models[lang] = self._build(lang, "")
+            log(f"{lang} model loaded in {time.perf_counter() - t0:.1f}s")
+            self._status_changed()
+        return self.models[lang]
+
+    def _stream_phonon(self, seg: dict, model):
         """Yield Phonon's 24 kHz chunks resampled to 48 kHz. Each chunk is filtered with PHONON_EDGE samples of
         its neighbours so chunk joints do not click; the last PHONON_EDGE input samples wait for the next chunk."""
         ctx, hold = np.zeros(PHONON_EDGE, np.float32), np.zeros(0, np.float32)
-        with self._phonon().stream(seg["say"], voice=PHONON_VOICES[seg["voice"]]) as audio:
+        with model.stream(seg["say"], voice=PHONON_VOICES[seg["voice"]]) as audio:
             for chunk in audio:
                 x = np.concatenate([hold, chunk])
                 if len(x) <= PHONON_EDGE:
@@ -379,12 +490,13 @@ class Speaker:
                 ctx = done[-PHONON_EDGE:] if len(done) >= PHONON_EDGE else np.concatenate([ctx, done])[-PHONON_EDGE:]
         yield resample_poly(np.concatenate([ctx, hold]), 2, 1)[2 * len(ctx):].astype(np.float32)
 
-    def _stream(self, seg: dict):
+    def _stream(self, seg: dict, model=None):
         """Yield samples in 320 ms chunks. engine.stream() fixes 7 steps and the normal tone;
         this is the same loop at generate()'s defaults, so it speaks the same take as best_of=1."""
+        e = model or self._model(seg["lang"])
         if seg["lang"] == "no":
-            return (yield from self._stream_phonon(seg))
-        e, state, pending = self._caramel(), {}, []
+            return (yield from self._stream_phonon(seg, e))
+        state, pending = {}, []
         for patch in e._patches(seg["say"], CARAMEL_VOICES[seg["voice"]], 697, 16, seg["tone"], "cosine125_180"):
             pending.append(patch)
             if len(pending) == 2:
@@ -513,11 +625,11 @@ class Speaker:
             try:
                 if seg["lang"] == "no":
                     t0 = time.perf_counter()
-                    wav = self._phonon().synth(seg["say"], voice=PHONON_VOICES[seg["voice"]])
+                    wav = self._model("no").synth(seg["say"], voice=PHONON_VOICES[seg["voice"]])
                     wav = np.clip(resample_poly(wav, 2, 1) * GAIN["no"], -1, 1).astype(np.float32)
                     dur, took = len(wav) / SAMPLE_RATE, time.perf_counter() - t0
                 else:
-                    path, dur, took = self._caramel().generate(
+                    path, dur, took = self._model("en").generate(
                         seg["say"], voice=CARAMEL_VOICES[seg["voice"]], style=seg["tone"],
                         best_of=job["best_of"], output=TMP / f"{job['id']}-{i}.wav")
                     wav = sf.read(str(path), dtype="float32")[0]
@@ -648,7 +760,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in ("/stop", "/pause", "/resume"):
             getattr(speaker, self.path[1:])()
             return self._send(200, {"ok": True})
-        if self.path not in ("/say", "/render", "/settings"):
+        if self.path not in ("/say", "/render", "/settings", "/load", "/unload", "/model"):
             return self._send(404, {"error": "not found"})
         try:
             n = int(self.headers.get("Content-Length", 0))
@@ -657,7 +769,15 @@ class Handler(BaseHTTPRequestHandler):
             req = json.loads(self.rfile.read(n))
             if not isinstance(req, dict):
                 raise ValueError("body must be a JSON object")
+            if self.path in ("/load", "/unload", "/model"):
+                try:
+                    speaker.model_op(self.path[1:], req.get("lang"), _model_spec(req.get("model")) if self.path == "/model" else "")
+                except RuntimeError as exc:
+                    return self._send(409, {"error": str(exc)})
+                return self._send(202, {"ok": True})
             if self.path == "/settings":
+                if any(str(k).startswith("model_") for k in req):
+                    raise ValueError("models change with POST /model, which tries them first")
                 settings = save_settings(req)
                 speaker.hub.emit("settings", settings=settings)
                 speaker._status_changed()

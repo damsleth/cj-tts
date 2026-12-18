@@ -28,6 +28,7 @@ Speech settings live in `~/.config/cj-skills/cj-tts.md` as `key: value` lines; o
 | `voice` | `f`, `m` | `f` | voice of lines that do not name one |
 | `speed` | `0.5` to `2.0` | `1.0` | playback speed, applied when a job starts |
 | `volume` | `0` to `100` | `100` | player volume, applied when a job starts; `0` runs everything silently (tests) |
+| `model_en`, `model_no` | empty, `hf://owner/name[@revision]`, or an absolute path | empty | weights for that language instead of the default; written by `POST /model` only |
 
 ## HTTP API
 
@@ -41,8 +42,11 @@ Requests must use host `127.0.0.1:<port>` or `localhost:<port>` and carry no for
   - `source` is a short label for the caller, such as `claude · myrepo`.
 - `POST /render`: the `/say` body plus `"out":"/abs/path.wav"` and optional `"best_of":1-4`; renders into the file and answers when done → 200 `{"path","seconds"}`.
 - `POST /stop`: stop playback, clear the queue. `POST /pause` silences at once; `POST /resume` starts again at the beginning of the segment that was cut off. All → 200 `{"ok":true}`.
-- `GET /status` → `{"enabled","speaking","paused","queued","loaded":{"en":bool,"no":bool},"job":{"job","source","lang","voice","text"}|null}`
-- `GET /settings` → `{"enabled":true,"replies":false,"autoplay":"all","language":"auto","voice":"f","speed":1.0,"volume":100}`. `POST /settings` with any subset of those keys → the full settings; an invalid value → 400.
+- `POST /load` `{"lang":"en"|"no"}` loads that language's model now; `POST /unload` frees it (the next line in that language loads it again). `POST /model` `{"lang","model"}` switches a language to other weights: an absolute path, a Hugging Face repo (`owner/name`, `hf://owner/name@revision`, or its `huggingface.co` URL), or `""` for the default. All three → 202 at once and report through `models` in the status; 400 on bad input, 409 while the last request for that language still runs.
+  - Each language loads one kind of model only: English a folder with Caramel-2's five files (`config.json`, `tokenizer.json`, `voices.safetensors`, `model.safetensors`, `vocoder.safetensors`), Norwegian a 24 kHz Phonon model that lists `no` (a folder, its `config.json`, or a repo). Another engine needs code in `Speaker._build` and `_stream`.
+  - `/model` downloads a repo first (a child process with `HF_HUB_OFFLINE=0`, off the generator thread), loads it, says a word with both voices, and only then swaps it in and writes `model_<lang>`. A failure leaves the old model and setting alone and puts the reason in `models.<lang>.error`. A saved model that no longer loads falls back to the default with the reason in `error`, so speech never goes silent over it.
+- `GET /status` → `{"enabled","speaking","paused","queued","loaded":{"en":bool,"no":bool},"models":{"en":{"model","state","error"},"no":{…}},"job":{"job","source","lang","voice","text"}|null}`. `state` is `unloaded`, `loaded`, `loading`, `unloading` or `downloading`; `model` is the `model_<lang>` setting.
+- `GET /settings` → `{"enabled":true,"replies":false,"autoplay":"all","language":"auto","voice":"f","speed":1.0,"volume":100,"model_en":"","model_no":""}`. `POST /settings` with any subset of those keys except the two models → the full settings; an invalid value → 400.
 - `GET /events`: server-sent events, one JSON object per `data:` line, a `: ping` comment every 15 s.
 
 ### Events
@@ -68,7 +72,10 @@ All times are Unix seconds (float) on the daemon's clock, which is the app's clo
 
 - `ffplay` takes 0.3 to 1.1 s to open the audio device, differently on every start, so nothing may assume a fixed player latency: `Player.offset` comes from `ffplay -stats`. Stopped with SIGSTOP it skips ahead when continued, which is why pause ends the player and resume restarts the segment.
 - Check the app as a Release build before installing it (`make install-mac` builds one). A mutable attributed string handed to `boundingRect` crashed the Release build on the first subtitle (`-[__NSSetM length]` inside string drawing) while Debug ran fine, so `Overlay.attributed` returns an immutable copy.
-- MLX arrays belong to the thread that made them: the generator thread alone loads, runs and frees the models.
+- MLX arrays belong to the thread that made them: the generator thread alone loads, runs and frees the models. `/load`, `/unload` and `/model` are jobs in its queue for that reason, and they survive `/stop`.
+- The app's file picker gives the app access to a folder, not the daemon, which reads the path itself as a launchd agent. A model in Downloads, Documents, Desktop or on a removable disk can fail there with "cannot read"; keep models elsewhere under the home folder.
+- `UserDefaults.didChangeNotification` does not fire for `defaults write` from another process. To test a subtitle setting from the shell, write it and then start the app.
+- Nothing here can click the menu bar app unless the terminal has Accessibility access. Check overlay placement without it by listing the app's on-screen windows (`CGWindowListCopyWindowInfo`, layer 25) and their bounds.
 - launchd's PATH lacks Homebrew, and launchd has no Hugging Face token; `speakd` falls back to `/opt/homebrew/bin/ffplay` and loads Phonon offline from the hub cache.
 - Caramel-2 garbles long lines (its README: long text causes most mistakes) and misreads raw digits and capital-letter acronyms. `speaktext.py` exists because of that; keep its tests green.
 - With `KeepAlive` on, a launchd plist that points at a missing `speakd.py` restarts in a loop. Move or rename the daemon and the plist together (`scripts/install.sh`).

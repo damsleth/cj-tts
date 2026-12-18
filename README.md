@@ -90,7 +90,9 @@ The app's Speech tab edits them; they live as `key: value` lines in `~/.config/c
 
 With `autoplay: headphones` or `none`, `speak` renders to `~/Library/Caches/speak/` when it may not play and prints an `afplay` line instead.
 
-Subtitle appearance (position, font, colours, how many words, karaoke, sync offset) is set in the app's Subtitles tab. The highlight is spread over each sentence by letter count, since neither model reports word timings; raise the sync offset if your headphones lag.
+`model_en` and `model_no` hold other weights for a language; set them from the app (Models → Choose Model, a Hugging Face URL or a folder), which has the daemon download, try and only then use them. English takes Caramel-2 weights, Norwegian a Phonon model; other kinds of model do not load. The same menu loads and unloads each model by hand.
+
+Subtitle appearance (screen, position, font, colours, how many words, karaoke, sync offset) is set in the app's Subtitles tab. Subtitles show on the main screen, one named screen, the screen the mouse is on, or all of them. The highlight is spread over each sentence by letter count, since neither model reports word timings; raise the sync offset if your headphones lag.
 
 ## Development
 

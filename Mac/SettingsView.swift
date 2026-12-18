@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SettingsView: View {
   @ObservedObject var model: AppModel
+  @State private var url = ""
 
   var body: some View {
     TabView {
@@ -11,6 +12,76 @@ struct SettingsView: View {
       Tab("About", systemImage: "info.circle") { AboutTab(model: model) }
     }
     .frame(width: 560)
+    // On the window, not a tab: the menu asks for this whichever tab is open.
+    .alert("\(languageName(model.urlPrompt ?? "")) model from Hugging Face",
+           isPresented: Binding(get: { model.urlPrompt != nil }, set: { if !$0 { model.urlPrompt = nil } })) {
+      TextField("huggingface.co/owner/name", text: $url)
+      Button("Download and Load") {
+        let spec = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let lang = model.urlPrompt, !spec.isEmpty { model.modelRequest("model", lang, model: spec) }
+        url = ""
+      }
+      Button("Cancel", role: .cancel) { url = "" }
+    } message: {
+      Text(model.urlPrompt == "en"
+        ? "A repo with Caramel-2 weights. It is downloaded, tried, and used only if it speaks."
+        : "A repo with a Norwegian Phonon model. It is downloaded, tried, and used only if it speaks.")
+    }
+  }
+}
+
+/// Which screen shows subtitles. "Off" is the Subtitles switch, so the last screen comes back with it.
+struct ScreenPicker: View {
+  @AppStorage("subtitles") private var subtitles = true
+  @AppStorage("screen") private var screen = "main"
+  @State private var changes = 0   // counts screens coming and going, so they are listed again
+
+  var body: some View {
+    let _ = changes
+    let screens = NSScreen.screens
+    Picker("Subtitle Screen", selection: Binding(
+      get: { subtitles ? screen : "off" },
+      set: { if $0 == "off" { subtitles = false } else { (screen, subtitles) = ($0, true) } })) {
+      Text("Main").tag("main")
+      Text("Where the mouse is").tag("mouse")
+      Text("All").tag("all")
+      Divider()
+      ForEach(Array(screens.enumerated()), id: \.offset) { i, s in
+        Text("Screen \(i + 1) (\(s.localizedName))").tag("display:\(s.displayID)")
+      }
+      if screen.hasPrefix("display:"), !screens.contains(where: { "display:\($0.displayID)" == screen }) {
+        Text("A screen that is not connected (uses Main)").tag(screen)
+      }
+      Divider()
+      Text("Off").tag("off")
+    }
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in changes += 1 }
+  }
+}
+
+struct ModelRow: View {
+  @ObservedObject var model: AppModel
+  let lang: String
+
+  var body: some View {
+    let m = model.status.model(lang), error = model.modelError(lang)
+    VStack(alignment: .leading, spacing: 2) {
+      HStack {
+        Text(model.modelLine(lang))
+        Spacer()
+        if m.busy {
+          ProgressView().controlSize(.small)
+        } else if m.loaded {
+          Button("Unload") { model.modelRequest("unload", lang) }
+        } else {
+          Button("Load") { model.modelRequest("load", lang) }
+        }
+        Menu("Choose Model") { ModelChoices(model: model, lang: lang) }.fixedSize().disabled(m.busy)
+      }
+      if !error.isEmpty {
+        Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+      }
+    }
   }
 }
 
@@ -22,6 +93,7 @@ struct SpeechTab: View {
   @ObservedObject var model: AppModel
   /// The slider's value while it is being dragged.
   @State private var volume: Double?
+  @State private var speed: Double?
 
   var body: some View {
     Form {
@@ -38,12 +110,14 @@ struct SpeechTab: View {
         }
       }
       LabeledContent("Models:") {
-        VStack(alignment: .leading, spacing: 4) {
-          Text("English: Caramel-2 · \(model.status.loaded?.en == true ? "loaded" : "not loaded")")
-          Text("Norwegian: Phonon · \(model.status.loaded?.no == true ? "loaded" : "not loaded")")
+        VStack(alignment: .leading, spacing: 6) {
+          ModelRow(model: model, lang: "en")
+          ModelRow(model: model, lang: "no")
+          note("English takes Caramel-2 weights and Norwegian a Phonon model, from a folder or a Hugging Face repo. Other kinds of model do not load.")
         }
       }
       .padding(.top, 12)
+      .disabled(!model.reachable)
       Group {
         LabeledContent("Speech:") {
           VStack(alignment: .leading, spacing: 6) {
@@ -79,10 +153,15 @@ struct SpeechTab: View {
           .labelsHidden().pickerStyle(.segmented).frame(width: 200)
         }
         LabeledContent("Speed:") {
-          Picker("Speed", selection: model.setting(\.speed, "speed")) {
-            ForEach(speeds, id: \.self) { Text("\($0.formatted())×").tag($0) }
+          HStack {
+            Slider(value: Binding(get: { speed ?? model.settings.speed }, set: { speed = $0 }), in: 0.5...2, step: 0.05) { editing in
+              guard !editing, let v = speed else { return }
+              model.post("settings", ["speed": (v * 20).rounded() / 20])
+              speed = nil
+            }
+            .frame(width: 300)
+            Text(String(format: "%.2f×", speed ?? model.settings.speed)).monospacedDigit()
           }
-          .labelsHidden().pickerStyle(.segmented).frame(width: 340)
         }
         LabeledContent("Volume:") {
           VStack(alignment: .leading, spacing: 4) {
@@ -133,6 +212,10 @@ struct SubtitlesTab: View {
       LabeledContent("Show:") {
         VStack(alignment: .leading, spacing: 6) {
           Toggle("Subtitles", isOn: $subtitles)
+          HStack {
+            Text("On screen")
+            ScreenPicker().labelsHidden().frame(width: 260)
+          }
           Toggle("Karaoke highlight", isOn: $karaoke)
           Toggle("Source label", isOn: $showSource)
         }

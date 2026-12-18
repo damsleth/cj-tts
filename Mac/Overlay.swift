@@ -4,7 +4,7 @@ import SpeakKit
 /// The subtitle settings, read from `UserDefaults` (the Subtitles tab writes them).
 struct SubtitleStyle {
   static let defaults: [String: Any] = [
-    "subtitles": true, "karaoke": true, "showSource": true,
+    "subtitles": true, "karaoke": true, "showSource": true, "screen": "main",
     "position": Position.topRight.rawValue, "margin": 12.0,
     "fontFamily": "", "fontSize": 22.0, "fontWeight": "Medium",
     "textColor": "#FFFFFF", "highlightColor": "#FFD60A", "backgroundColor": "#000000",
@@ -31,6 +31,8 @@ struct SubtitleStyle {
   ]
 
   var enabled, karaoke, showSource: Bool
+  /// `main`, `mouse`, `all`, or `display:<id>` for one screen.
+  var screen: String
   var position: Position
   var margin, maxWidth, cornerRadius: CGFloat
   var font: NSFont
@@ -45,6 +47,7 @@ struct SubtitleStyle {
     let font = family.isEmpty ? nil : NSFontManager.shared.font(withFamily: family, traits: [], weight: w.manager, size: size)
     return SubtitleStyle(
       enabled: d.bool(forKey: "subtitles"), karaoke: d.bool(forKey: "karaoke"), showSource: d.bool(forKey: "showSource"),
+      screen: d.string(forKey: "screen") ?? "main",
       position: Position(rawValue: d.string(forKey: "position") ?? "") ?? .topRight,
       margin: d.double(forKey: "margin"), maxWidth: max(120, d.double(forKey: "maxWidth")),
       cornerRadius: d.double(forKey: "cornerRadius"),
@@ -58,33 +61,26 @@ struct SubtitleStyle {
   }
 }
 
-/// Shows the timeline's text in a click-through panel at the edge of the main
+extension NSScreen {
+  /// Stays the same when screens are rearranged or one of the others is unplugged, unlike its place in `screens`.
+  var displayID: CGDirectDisplayID { deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID ?? 0 }
+}
+
+/// Shows the timeline's text in a click-through panel at the edge of each chosen
 /// screen, redrawn at display rate while there is something to show.
 @MainActor
 final class Overlay: NSObject {
   private var timeline = SubtitleTimeline()
   private var style: SubtitleStyle
-  private let panel: NSPanel
-  private let view = SubtitleView()
+  private var panels: [NSPanel] = []   // one per screen showing text; made when first needed
   private var link: CADisplayLink?
   private var shown: SubtitleFrame?
+  private var shownOn: [CGDirectDisplayID] = []
 
   override init() {
     UserDefaults.standard.register(defaults: SubtitleStyle.defaults)
     style = .current
-    panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
     super.init()
-    panel.level = .statusBar
-    panel.isOpaque = false
-    panel.backgroundColor = .clear
-    panel.hasShadow = false
-    // Click-through, unlike Tailmouse's picker: the text never gets in the way.
-    panel.ignoresMouseEvents = true
-    // An LSUIElement app is hardly ever active; a panel would hide with it.
-    panel.hidesOnDeactivate = false
-    panel.isReleasedWhenClosed = false
-    panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-    panel.contentView = view
     NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: UserDefaults.standard, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated { self?.restyle() }
     }
@@ -116,6 +112,40 @@ final class Overlay: NSObject {
     }
   }
 
+  private func makePanel() -> NSPanel {
+    let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+    panel.level = .statusBar
+    panel.isOpaque = false
+    panel.backgroundColor = .clear
+    panel.hasShadow = false
+    // Click-through, unlike Tailmouse's picker: the text never gets in the way.
+    panel.ignoresMouseEvents = true
+    // An LSUIElement app is hardly ever active; a panel would hide with it.
+    panel.hidesOnDeactivate = false
+    panel.isReleasedWhenClosed = false
+    panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+    panel.contentView = SubtitleView()
+    return panel
+  }
+
+  /// The screens `style.screen` names. Main is the one the Dock takes room on; with the Dock hidden
+  /// it is the one with the menu bar, which `screens` lists first. (`NSScreen.main` is the key
+  /// window's screen, and this app rarely has a key window.)
+  private func targets() -> [NSScreen] {
+    let all = NSScreen.screens
+    guard let primary = all.first else { return [] }
+    let main = all.first { $0.visibleFrame.minY > $0.frame.minY || $0.visibleFrame.width < $0.frame.width } ?? primary
+    switch style.screen {
+    case "all": return all
+    case "mouse":
+      let p = NSEvent.mouseLocation
+      return [all.first { NSMouseInRect(p, $0.frame, false) } ?? main]
+    case let s where s.hasPrefix("display:"):
+      return [all.first { "display:\($0.displayID)" == s } ?? main]   // unplugged: main until it is back
+    default: return [main]
+    }
+  }
+
   private func restyle() {
     style = .current
     shown = nil   // forces a new layout
@@ -134,39 +164,45 @@ final class Overlay: NSObject {
   private func tick() {
     let now = Date().timeIntervalSince1970
     let frame = style.enabled ? timeline.frame(at: now, style.options) : nil
-    if frame != shown || (frame == nil && panel.isVisible) { show(frame) }
+    let screens = frame == nil ? [] : targets()   // asked every tick: the mouse may have changed screen
+    if frame != shown || screens.map(\.displayID) != shownOn { show(frame, on: screens) }
     if !style.enabled || timeline.isIdle(at: now, style.options) {
       link?.invalidate()
       link = nil
     }
   }
 
-  private func show(_ frame: SubtitleFrame?) {
-    defer { shown = frame }
-    guard let frame else { panel.orderOut(nil); return }
-    let relayout = frame.text != shown?.text || frame.source != shown?.source
-    view.text = attributed(frame)
-    view.fill = style.background
-    view.radius = style.cornerRadius
-    view.needsDisplay = true
-    guard relayout else { return }
-    // ponytail: always the main display (the one with the menu bar); a display picker if that is ever wrong.
-    guard let screen = NSScreen.screens.first else { return }
-    let area = screen.visibleFrame, m = style.margin
-    let pad = SubtitleView.pad
-    let width = max(120, min(style.maxWidth, area.width - 2 * m))
-    let bounds = view.text.boundingRect(with: CGSize(width: width - 2 * pad.width, height: .greatestFiniteMagnitude),
-                                        options: SubtitleView.drawing)
-    let size = CGSize(width: ceil(bounds.width) + 2 * pad.width + 1, height: ceil(bounds.height) + 2 * pad.height)
-    let p = style.position
-    let x = switch p {
-    case .topLeft, .bottomLeft: area.minX + m
-    case .topRight, .bottomRight: area.maxX - m - size.width
-    case .topCentre, .bottomCentre: area.midX - size.width / 2
+  private func show(_ frame: SubtitleFrame?, on screens: [NSScreen]) {
+    let ids = screens.map(\.displayID)
+    defer { (shown, shownOn) = (frame, ids) }
+    while panels.count < screens.count { panels.append(makePanel()) }
+    for panel in panels.dropFirst(screens.count) { panel.orderOut(nil) }
+    guard let frame else { return }
+    let relayout = frame.text != shown?.text || frame.source != shown?.source || ids != shownOn
+    let text = attributed(frame)
+    for (panel, screen) in zip(panels, screens) {
+      guard let view = panel.contentView as? SubtitleView else { continue }
+      view.text = text
+      view.fill = style.background
+      view.radius = style.cornerRadius
+      view.needsDisplay = true
+      guard relayout else { continue }
+      let area = screen.visibleFrame, m = style.margin
+      let pad = SubtitleView.pad
+      let width = max(120, min(style.maxWidth, area.width - 2 * m))
+      let bounds = text.boundingRect(with: CGSize(width: width - 2 * pad.width, height: .greatestFiniteMagnitude),
+                                     options: SubtitleView.drawing)
+      let size = CGSize(width: ceil(bounds.width) + 2 * pad.width + 1, height: ceil(bounds.height) + 2 * pad.height)
+      let p = style.position
+      let x = switch p {
+      case .topLeft, .bottomLeft: area.minX + m
+      case .topRight, .bottomRight: area.maxX - m - size.width
+      case .topCentre, .bottomCentre: area.midX - size.width / 2
+      }
+      let y = [.topLeft, .topRight, .topCentre].contains(p) ? area.maxY - m - size.height : area.minY + m
+      panel.setFrame(CGRect(x: x, y: y, width: size.width, height: size.height), display: true)
+      panel.orderFrontRegardless()
     }
-    let y = [.topLeft, .topRight, .topCentre].contains(p) ? area.maxY - m - size.height : area.minY + m
-    panel.setFrame(CGRect(x: x, y: y, width: size.width, height: size.height), display: true)
-    panel.orderFrontRegardless()
   }
 
   /// One string for label and text, so wrapping does not move as the highlight does.

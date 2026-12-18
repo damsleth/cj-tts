@@ -153,3 +153,32 @@ private func aliceJob() -> SubtitleTimeline {
   t.feed(.done(job: 1), now: 14)                           // the player died during the first line
   #expect(t.frame(at: 31, SubtitleOptions()) == nil)
 }
+
+// MARK: - Recent jobs and models
+
+@Test func aReplayMovesItsRecentEntryToTheTop() {
+  var recent: [Job] = []
+  recent.remember(Job(job: 1, source: "claude · demo", segments: ["Alice asked Bob.", "He said yes."]))
+  recent.remember(Job(job: 2, source: "codex · demo", segments: ["Something else."]))
+  // The replay: a new id, and the daemon cut the same words into one segment.
+  recent.remember(Job(job: 3, source: "claude · demo", segments: ["Alice asked Bob. He said yes."]))
+  #expect(recent.map(\.job) == [3, 2])
+  // The same words from another source are another entry.
+  recent.remember(Job(job: 4, source: "codex · demo", segments: ["Alice asked Bob. He said yes."]))
+  #expect(recent.map(\.job) == [4, 3, 2])
+  for n in 5...20 { recent.remember(Job(job: n, source: "", segments: ["line \(n)"])) }
+  #expect(recent.count == 10 && recent.first?.job == 20)
+}
+
+@Test func statusCarriesModelStatesAndFallsBackToLoaded() {
+  guard case .status(let s) = Event.parse(#"{"type":"status","status":{"loaded":{"en":true,"no":false},"models":{"en":{"model":"hf://example/caramel-fork","state":"loaded","error":""},"no":{"model":"/models/My Phonon","state":"downloading","error":"x"}}}}"#) else {
+    Issue.record("no status"); return
+  }
+  #expect(s.model("en").loaded && s.model("en").name(default: "Caramel-2") == "example/caramel-fork")
+  #expect(s.model("no").busy && s.model("no").name(default: "Phonon") == "My Phonon" && s.model("no").error == "x")
+  // A daemon from before /model sends only `loaded`.
+  guard case .status(let old) = Event.parse(#"{"type":"status","status":{"loaded":{"en":true,"no":false}}}"#) else {
+    Issue.record("no status"); return
+  }
+  #expect(old.model("en").loaded && !old.model("no").loaded && old.model("no").name(default: "Phonon") == "Phonon")
+}

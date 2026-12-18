@@ -30,6 +30,10 @@ final class AppModel: ObservableObject {
   /// The last ten jobs, newest first.
   @Published private(set) var recent: [Job] = []
   @Published private(set) var lastLang = ""
+  /// Why the daemon turned the last model request down at once, by language.
+  @Published private(set) var refused: [String: String] = [:]
+  /// The language whose Hugging Face URL the Settings window is asking for.
+  @Published var urlPrompt: String?
 
   let base: URL
   let overlay = Overlay()
@@ -90,21 +94,66 @@ final class AppModel: ObservableObject {
     case .status(let s): status = s
     case .settings(let s): settings = s
     case .job(let j):
-      recent.removeAll { $0.job == j.job }
-      recent.insert(j, at: 0)
-      recent = Array(recent.prefix(10))
+      recent.remember(j)
       lastLang = j.lang
     default: break
     }
     overlay.feed(event)
   }
 
-  func post(_ path: String, _ body: [String: Any] = [:]) {
+  private func request(_ path: String, _ body: [String: Any]) -> URLRequest {
     var r = URLRequest(url: base.appending(path: path))
     r.httpMethod = "POST"
     r.setValue("application/json", forHTTPHeaderField: "Content-Type")
     r.httpBody = try? JSONSerialization.data(withJSONObject: body)
+    return r
+  }
+
+  func post(_ path: String, _ body: [String: Any] = [:]) {
+    let r = request(path, body)
     Task { _ = try? await session.data(for: r) }
+  }
+
+  /// `load`, `unload` or `model` for one language. The daemon answers at once and reports the
+  /// outcome in its status; only a request it will not even try comes back as an error here.
+  func modelRequest(_ path: String, _ lang: String, model spec: String? = nil) {
+    var body: [String: Any] = ["lang": lang]
+    if let spec { body["model"] = spec }
+    refused[lang] = nil
+    let r = request(path, body)
+    Task {
+      guard let (data, response) = try? await session.data(for: r),
+            let code = (response as? HTTPURLResponse)?.statusCode, code >= 400 else { return }
+      let said = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+      refused[lang] = said ?? "The daemon answered \(code)."
+    }
+  }
+
+  func modelError(_ lang: String) -> String { refused[lang] ?? status.model(lang).error }
+
+  func modelLine(_ lang: String) -> String {
+    let m = status.model(lang)
+    let state = switch m.state {
+    case "loaded": "loaded"
+    case "unloaded": "not loaded"
+    default: m.state + "…"
+    }
+    return "\(languageName(lang)): \(m.name(default: defaultModel(lang))) · \(state)"
+  }
+
+  /// The daemon reads the path itself, so a folder macOS guards (Downloads, Documents, a
+  /// removable disk) can still fail there; it says so in the model's error.
+  func chooseModelFile(_ lang: String) {
+    NSApp.activate()
+    let panel = NSOpenPanel()
+    panel.canChooseDirectories = true
+    panel.canChooseFiles = true
+    panel.allowsMultipleSelection = false
+    panel.prompt = "Use Model"
+    panel.message = lang == "en"
+      ? "The folder with Caramel-2 weights (model.safetensors, vocoder.safetensors, voices.safetensors, …), or a file in it."
+      : "A Norwegian Phonon model: its folder, or the config.json in it."
+    if panel.runModal() == .OK, let url = panel.url { modelRequest("model", lang, model: url.path) }
   }
 
   /// A daemon setting; setting it POSTs, and the `settings` event updates it.
@@ -156,7 +205,34 @@ func clip(_ s: String, _ n: Int) -> String {
   s.count > n ? s.prefix(n - 1).trimmingCharacters(in: .whitespaces) + "…" : s
 }
 
-let speeds = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+func defaultModel(_ lang: String) -> String { lang == "en" ? "Caramel-2" : "Phonon" }
+
+/// The menu's speeds, with the current one among them when the Settings slider left it in between.
+func speeds(with current: Double) -> [Double] {
+  let presets = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+  return presets.contains(current) ? presets : (presets + [current]).sorted()
+}
+
+/// "Choose Model" for one language, in the menu and in Settings.
+struct ModelChoices: View {
+  @ObservedObject var model: AppModel
+  let lang: String
+  @Environment(\.openSettings) private var openSettings
+
+  var body: some View {
+    Button("Hugging Face URL…") {
+      openSettings()
+      NSApp.activate()
+      // The Settings window asks; give it a moment to exist when this came from the menu.
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { model.urlPrompt = lang }
+    }
+    Button("Choose File…") { model.chooseModelFile(lang) }
+    if !model.status.model(lang).model.isEmpty {
+      Divider()
+      Button("Default (\(defaultModel(lang)))") { model.modelRequest("model", lang, model: "") }
+    }
+  }
+}
 
 struct MenuContent: View {
   @ObservedObject var model: AppModel
@@ -185,6 +261,7 @@ struct MenuContent: View {
     }
     .disabled(!model.reachable)
     Toggle("Subtitles", isOn: $subtitles)
+    ScreenPicker()
     Toggle("Karaoke highlight", isOn: $karaoke)
     Divider()
     Group {
@@ -197,7 +274,7 @@ struct MenuContent: View {
         Text("Male").tag("m")
       }
       Picker("Speed", selection: model.setting(\.speed, "speed")) {
-        ForEach(speeds, id: \.self) { Text("\($0.formatted())×").tag($0) }
+        ForEach(speeds(with: model.settings.speed), id: \.self) { Text("\($0.formatted())×").tag($0) }
       }
       Menu("Recent") {
         if model.recent.isEmpty { Text("Nothing yet") }
@@ -211,8 +288,22 @@ struct MenuContent: View {
     .disabled(!model.reachable)
     Divider()
     Text("Models")
-    Text("English: Caramel-2 · \(model.status.loaded?.en == true ? "loaded" : "not loaded")")
-    Text("Norwegian: Phonon · \(model.status.loaded?.no == true ? "loaded" : "not loaded")")
+    ForEach(["en", "no"], id: \.self) { lang in
+      let m = model.status.model(lang), error = model.modelError(lang)
+      Menu(model.modelLine(lang)) {
+        if m.loaded {
+          Button("Unload") { model.modelRequest("unload", lang) }
+        } else if !m.busy {
+          Button("Load") { model.modelRequest("load", lang) }
+        }
+        Menu("Choose Model") { ModelChoices(model: model, lang: lang) }
+        if !error.isEmpty {
+          Divider()
+          Text(clip(error, 90))
+        }
+      }
+    }
+    .disabled(!model.reachable)
     Divider()
     Button("Settings…") {
       openSettings()

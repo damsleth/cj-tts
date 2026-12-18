@@ -15,6 +15,32 @@ public struct Loaded: Decodable, Equatable, Sendable {
   enum CodingKeys: String, CodingKey { case en, no }
 }
 
+/// One language's model: which weights (`model`, empty for the default), what it is doing, and why
+/// the last request for it failed.
+public struct ModelState: Decodable, Equatable, Sendable {
+  public var model = "", state = "unloaded", error = ""
+  public init(model: String = "", state: String = "unloaded", error: String = "") {
+    (self.model, self.state, self.error) = (model, state, error)
+  }
+  public init(from d: Decoder) throws {
+    let c = try d.container(keyedBy: CodingKeys.self)
+    model = c.lenient(String.self, .model) ?? ""
+    state = c.lenient(String.self, .state) ?? "unloaded"
+    error = c.lenient(String.self, .error) ?? ""
+  }
+  enum CodingKeys: String, CodingKey { case model, state, error }
+
+  public var loaded: Bool { state == "loaded" }
+  /// A load, an unload or a download is under way.
+  public var busy: Bool { !loaded && state != "unloaded" }
+  /// What to call the weights: the default's name, `owner/name` of a Hugging Face repo, or a folder's name.
+  public func name(default fallback: String) -> String {
+    if model.isEmpty { return fallback }
+    if model.hasPrefix("hf://") { return String(model.dropFirst(5)) }
+    return model.split(separator: "/").last.map(String.init) ?? model
+  }
+}
+
 /// The job `/status` says is playing.
 public struct NowPlaying: Decodable, Equatable, Sendable {
   public var job: Int?
@@ -35,6 +61,8 @@ public struct Status: Decodable, Equatable, Sendable {
   public var queued = 0
   /// Nil from a daemon that sends something else here (the old one sends a Bool).
   public var loaded: Loaded?
+  /// By language; empty from a daemon older than `/model`.
+  public var models: [String: ModelState] = [:]
   public var job: NowPlaying?
 
   public init() {}
@@ -45,9 +73,14 @@ public struct Status: Decodable, Equatable, Sendable {
     paused = c.flag(.paused) ?? false
     queued = c.lenient(Int.self, .queued) ?? 0
     loaded = c.lenient(Loaded.self, .loaded)
+    models = c.lenient([String: ModelState].self, .models) ?? [:]
     job = c.lenient(NowPlaying.self, .job)
   }
-  enum CodingKeys: String, CodingKey { case enabled, speaking, paused, queued, loaded, job }
+  enum CodingKeys: String, CodingKey { case enabled, speaking, paused, queued, loaded, models, job }
+
+  public func model(_ lang: String) -> ModelState {
+    models[lang] ?? ModelState(state: (lang == "en" ? loaded?.en : loaded?.no) == true ? "loaded" : "unloaded")
+  }
 }
 
 public struct Settings: Decodable, Equatable, Sendable {
@@ -87,6 +120,18 @@ public struct Job: Decodable, Equatable, Sendable {
     segments = c.lenient([String].self, .segments) ?? []
   }
   enum CodingKeys: String, CodingKey { case job, source, lang, voice, segments }
+}
+
+extension Array where Element == Job {
+  /// Puts `job` first, in place of an earlier one that said the same thing for the same source:
+  /// a replay is a new job with a new id. Spaces do not count, since the daemon cuts a replay anew.
+  public mutating func remember(_ job: Job, limit: Int = 10) {
+    func said(_ j: Job) -> String { j.segments.joined().filter { !$0.isWhitespace } }
+    let text = said(job)
+    removeAll { $0.job == job.job || ($0.source == job.source && said($0) == text) }
+    insert(job, at: 0)
+    if count > limit { removeLast(count - limit) }
+  }
 }
 
 public struct Segment: Decodable, Equatable, Sendable {
