@@ -3,7 +3,6 @@ import SwiftUI
 
 struct SettingsView: View {
   @ObservedObject var model: AppModel
-  @State private var url = ""
 
   var body: some View {
     TabView {
@@ -12,21 +11,6 @@ struct SettingsView: View {
       Tab("About", systemImage: "info.circle") { AboutTab(model: model) }
     }
     .frame(width: 560)
-    // On the window, not a tab: the menu asks for this whichever tab is open.
-    .alert("\(languageName(model.urlPrompt ?? "")) model from Hugging Face",
-           isPresented: Binding(get: { model.urlPrompt != nil }, set: { if !$0 { model.urlPrompt = nil } })) {
-      TextField("huggingface.co/owner/name", text: $url)
-      Button("Download and Load") {
-        let spec = url.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let lang = model.urlPrompt, !spec.isEmpty { model.modelRequest("model", lang, model: spec) }
-        url = ""
-      }
-      Button("Cancel", role: .cancel) { url = "" }
-    } message: {
-      Text(model.urlPrompt == "en"
-        ? "A repo with Caramel-2 weights. It is downloaded, tried, and used only if it speaks."
-        : "A repo with a Norwegian Phonon model. It is downloaded, tried, and used only if it speaks.")
-    }
   }
 }
 

@@ -117,14 +117,19 @@ def _volume(v):
 
 def _model_spec(v):
     """A model location: "" for the default, hf://owner/name[@revision], or an absolute path."""
-    v = str(v or "").strip()
+    if not isinstance(v, str):  # a missing or null model must not mean "the default"
+        raise ValueError("must be a string")
+    v = v.strip()
     if not v:
         return ""
     if re.search(r"[\x00-\x1f]", v):
         raise ValueError("must be one line")
     if v[0] in "/~":
-        return str(Path(v).expanduser())
-    m = re.fullmatch(r"(?:hf://|https?://(?:www\.)?huggingface\.co/)?([\w.-]+/[\w.-]+?)"
+        try:
+            return str(Path(v).expanduser())
+        except RuntimeError:  # ~nobody
+            raise ValueError("names a home folder that does not exist") from None
+    m = re.fullmatch(r"(?:hf://|(?:https?://)?(?:www\.)?huggingface\.co/)?([\w.-]+/[\w.-]+?)"
                      r"(?:@([\w.-]+)|/(?:tree|blob|resolve)/([\w.-]+)(?:/.*)?)?/?", v)
     if not m:
         raise ValueError("must be a Hugging Face repo (owner/name or its URL) or an absolute path")
@@ -374,17 +379,21 @@ class Speaker:
         def download():  # not on the generator thread: speech goes on meanwhile
             # shortcut: the whole repo, no progress. Fetch only the files the runtime reads if repos grow large.
             repo, _, rev = spec[5:].partition("@")
-            r = subprocess.run([sys.executable, "-c", FETCH, repo, rev, *(CARAMEL_FILES if lang == "en" else ())],
-                               env={**os.environ, "HF_HUB_OFFLINE": "0"}, capture_output=True, text=True)
-            if r.returncode:  # the load still gets its try: the repo may be in the cache already
-                why = "the download was stopped" if r.returncode < 0 else (r.stderr.strip().splitlines() or ["download failed"])[-1]
-                if re.search(r"gated|restricted|log in|password|401|403", why, re.I):
-                    # launchd gives this daemon no Hugging Face token; a logged-in shell fills the same cache.
-                    why += f" Run `hf download {repo}` in a logged-in shell, then choose the model again."
+            try:
+                r = subprocess.run([sys.executable, "-c", FETCH, repo, rev, *(CARAMEL_FILES if lang == "en" else ())],
+                                   env={**os.environ, "HF_HUB_OFFLINE": "0"}, capture_output=True, text=True)
+                why = "" if r.returncode == 0 else "the download was stopped" if r.returncode < 0 else \
+                    (r.stderr.strip().splitlines() or ["download failed"])[-1]
+            except OSError as exc:
+                why = f"could not start the download: {exc}"
+            if re.search(r"gated|restricted|log in|password|401|403", why, re.I):
+                # launchd gives this daemon no Hugging Face token; a logged-in shell fills the same cache.
+                why += f" Run `hf download {repo}` in a logged-in shell, then choose the model again."
+            if why:  # the load still gets its try: the repo may be in the cache already
                 job["fetch_error"] = why
             self.busy[lang] = "loading"
+            self.jobs.put(job)  # first: the job is what clears busy
             self._status_changed()
-            self.jobs.put(job)
         threading.Thread(target=download, daemon=True).start()
 
     def status(self) -> dict:
@@ -437,15 +446,16 @@ class Speaker:
             if op == "load":
                 self._model(lang)
             elif op == "unload":
-                self.models[lang] = None
+                self.models[lang], self.errors[lang] = None, ""
             else:
                 model = self._build(lang, spec)
                 # Say a word with both voices: weights that lack them must fail here, not in the middle of a reply.
                 for voice in "fm":
                     for _ in self._stream({"lang": lang, "say": "Hi.", "voice": voice, "tone": "normal"}, model):
                         pass
-                self.models[lang] = model
-                self.hub.emit("settings", settings=save_settings({f"model_{lang}": spec}))
+                settings = save_settings({f"model_{lang}": spec})  # before the swap: a file that cannot be written fails it
+                self.models[lang], self.errors[lang] = model, ""  # also an error a job left meanwhile
+                self.hub.emit("settings", settings=settings)
             gc.collect()
             mx.clear_cache()
             log(f"{lang} model: {op} {spec}".rstrip())

@@ -96,6 +96,8 @@ class Daemon(unittest.TestCase):
 
     def test_bad_model_requests_are_refused(self):
         for path, body in (("/load", {"lang": "xx"}), ("/unload", {}), ("/model", {"lang": "en", "model": "no model"}),
+                           ("/model", {"lang": "en"}), ("/model", {"lang": "en", "model": None}),
+                           ("/model", {"lang": "en", "model": "~no-such-user-xyz/weights"}),
                            ("/settings", {"model_en": "/tmp"})):
             self.assertEqual(self.call("POST", path, body)[0], 400, (path, body))
 

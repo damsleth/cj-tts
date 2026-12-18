@@ -32,8 +32,6 @@ final class AppModel: ObservableObject {
   @Published private(set) var lastLang = ""
   /// Why the daemon turned the last model request down at once, by language.
   @Published private(set) var refused: [String: String] = [:]
-  /// The language whose Hugging Face URL the Settings window is asking for.
-  @Published var urlPrompt: String?
 
   let base: URL
   let overlay = Overlay()
@@ -89,9 +87,13 @@ final class AppModel: ObservableObject {
   private func handle(_ event: Event) {
     switch event {
     case .hello(let s, let st):
+      refused = [:]
       if let s { status = s }
       if let st { settings = st }
-    case .status(let s): status = s
+    case .status(let s):
+      // News about a model outdates what the daemon said when it turned a request down.
+      for lang in refused.keys where s.model(lang) != status.model(lang) { refused[lang] = nil }
+      status = s
     case .settings(let s): settings = s
     case .job(let j):
       recent.remember(j)
@@ -139,6 +141,24 @@ final class AppModel: ObservableObject {
     default: m.state + "…"
     }
     return "\(languageName(lang)): \(m.name(default: defaultModel(lang))) · \(state)"
+  }
+
+  func askModelURL(_ lang: String) {
+    NSApp.activate()
+    let alert = NSAlert()
+    alert.messageText = "\(languageName(lang)) model from Hugging Face"
+    alert.informativeText = lang == "en"
+      ? "A repo with Caramel-2 weights. It is downloaded, tried, and used only if it speaks."
+      : "A repo with a Norwegian Phonon model. It is downloaded, tried, and used only if it speaks."
+    let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 24))
+    field.placeholderString = "huggingface.co/owner/name"
+    alert.accessoryView = field
+    alert.window.initialFirstResponder = field
+    alert.addButton(withTitle: "Download and Load")
+    alert.addButton(withTitle: "Cancel")
+    guard alert.runModal() == .alertFirstButtonReturn else { return }
+    let spec = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !spec.isEmpty { modelRequest("model", lang, model: spec) }
   }
 
   /// The daemon reads the path itself, so a folder macOS guards (Downloads, Documents, a
@@ -217,15 +237,9 @@ func speeds(with current: Double) -> [Double] {
 struct ModelChoices: View {
   @ObservedObject var model: AppModel
   let lang: String
-  @Environment(\.openSettings) private var openSettings
 
   var body: some View {
-    Button("Hugging Face URL…") {
-      openSettings()
-      NSApp.activate()
-      // The Settings window asks; give it a moment to exist when this came from the menu.
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { model.urlPrompt = lang }
-    }
+    Button("Hugging Face URL…") { model.askModelURL(lang) }
     Button("Choose File…") { model.chooseModelFile(lang) }
     if !model.status.model(lang).model.isEmpty {
       Divider()
@@ -296,7 +310,7 @@ struct MenuContent: View {
         } else if !m.busy {
           Button("Load") { model.modelRequest("load", lang) }
         }
-        Menu("Choose Model") { ModelChoices(model: model, lang: lang) }
+        Menu("Choose Model") { ModelChoices(model: model, lang: lang) }.disabled(m.busy)
         if !error.isEmpty {
           Divider()
           Text(clip(error, 90))
