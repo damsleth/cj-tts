@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""speak: send text to speakd (Caramel-2 English, Phonon Norwegian) and hear it.
+
+  speak "Hello there."                      one line, in the daemon's voice and language settings
+  speak -v m -t happy "Morning!"            voice f|m, tone normal|thinking|happy|excited|serious|shout
+  speak - < script.txt                      one line per row, optionally "voice|tone|text"
+  speak -l no "Hei, dette er en test."     Norwegian (Phonon; tone is ignored); -l auto detects
+  speak -o briefing.wav - < script.txt      save to a file instead of playing
+  speak --stop | --pause | --resume | --status
+
+Script rows: "m|thinking|Hmm... okay." or plain text (uses -v/-t). Blank rows and # comments are skipped.
+Long rows are fine: speakd cuts them into sentences and spells out numbers and acronyms.
+
+Lines queue behind whatever is playing; -i interrupts it. Playback follows "autoplay: all|headphones|none"
+in ~/.config/cj-skills/cj-tts.md (default all). When playback is not allowed on the current output device,
+the lines are saved to a file instead and an `afplay '<path>'` line is printed for manual playback.
+SPEAKD_URL overrides the daemon address (default http://127.0.0.1:7861).
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+URL = os.environ.get("SPEAKD_URL", "http://127.0.0.1:7861").rstrip("/")
+CONFIG = Path(os.environ.get("SPEAKD_CONFIG") or Path.home() / ".config/cj-skills/cj-tts.md")
+SAVE_DIR = Path.home() / "Library/Caches/speak"
+KEEP_DAYS = 7
+
+
+def call(method: str, path: str, body=None, timeout=10) -> dict:
+    data = json.dumps(body).encode() if body is not None else (b"{}" if method == "POST" else None)
+    req = urllib.request.Request(URL + path, data=data, method=method, headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        try:
+            detail = json.load(e).get("error", "")
+        except ValueError:
+            detail = ""
+        sys.exit(f"speak: {e.code} {detail}")
+    except urllib.error.URLError as e:
+        sys.exit(f"speak: speakd not reachable at {URL} ({e.reason}); "
+                 "check `launchctl print gui/$(id -u)/no.damsleth.speakd`")
+
+
+VOICES = {"f", "female", "caramel-2-female", "m", "male", "caramel-2-male"}
+
+
+def autoplay() -> str:
+    m = CONFIG.is_file() and re.search(r"^autoplay:[ \t]*(all|headphones|none)[ \t]*$", CONFIG.read_text(), re.M)
+    return m.group(1) if m else "all"
+
+
+def output_device() -> tuple:
+    """(name, is_headphones) of the default output device."""
+    out = subprocess.run(["system_profiler", "SPAudioDataType", "-json"], capture_output=True, text=True).stdout
+    for group in json.loads(out or "{}").get("SPAudioDataType", []):
+        for d in group.get("_items", []):
+            if d.get("coreaudio_default_audio_output_device") == "spaudio_yes":
+                name, source = d.get("_name", "?"), str(d.get("coreaudio_output_source", ""))
+                # shortcut: any Bluetooth output counts as headphones (a Bluetooth speaker too); match names if that bites.
+                bt = d.get("coreaudio_device_transport") == "coreaudio_device_type_bluetooth"
+                return name, bt or "headphone" in f"{name} {source}".lower()
+    return "unknown", False
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("text", nargs="*", help='text to say, or "-" to read a script from stdin')
+    p.add_argument("-v", "--voice", help="f or m (default: the daemon's voice setting)")
+    p.add_argument("-t", "--tone", default="normal")
+    p.add_argument("-l", "--lang", choices=["auto", "en", "no"],
+                   help="language of all lines (default: the daemon's language setting)")
+    p.add_argument("-g", "--gap", type=float, default=0.4, help="seconds of silence between lines")
+    p.add_argument("-b", "--best-of", type=int, default=1,
+                   help="takes per line for saved files, 1-4 (more = cleaner, slower); live playback streams one take")
+    p.add_argument("-i", "--interrupt", action="store_true", help="stop current speech and clear the queue first")
+    p.add_argument("-o", "--output", type=Path, help="save to this .wav instead of playing")
+    p.add_argument("-s", "--source", default="", help="who is speaking, shown in the menu bar app's subtitles")
+    p.add_argument("--reply", action="store_true", help="an agent reply: repeats from the same source are skipped")
+    for flag in ("stop", "pause", "resume", "status"):
+        p.add_argument(f"--{flag}", action="store_true")
+    a = p.parse_args()
+
+    for flag in ("stop", "pause", "resume"):
+        if getattr(a, flag):
+            return call("POST", f"/{flag}")
+    if a.status:
+        return print(json.dumps({**call("GET", "/status"), "settings": call("GET", "/settings")}))
+    script = a.text == ["-"]  # only a script has comments and "voice|tone|text" rows; an argument is plain text
+    rows = sys.stdin.read().splitlines() if script else [" ".join(a.text)]
+    lines = []
+    for row in rows:
+        row = row.strip()
+        if not row or (script and row.startswith("#")):
+            continue
+        parts = row.split("|", 2)
+        header = script and len(parts) == 3 and parts[0].strip().lower() in VOICES
+        v, t, text = (parts if header else (a.voice, a.tone, row))
+        line = {"tone": t.strip(), "text": text.strip()}
+        if v:
+            line["voice"] = v.strip()
+        lines.append(line)
+    if not lines:
+        p.error("nothing to say")
+    body = {"lines": lines, "gap": a.gap, "best_of": a.best_of, "interrupt": a.interrupt,
+            "source": a.source, "reply": a.reply}
+    if a.lang:
+        body["lang"] = a.lang
+
+    out = a.output
+    if out is None:
+        mode = autoplay()
+        device, headphones = output_device() if mode == "headphones" else ("", False)
+        if mode == "all" or headphones:
+            r = call("POST", "/say", body)
+            if "skipped" in r:
+                return print(f"not played: {'speech is disabled' if r['skipped'] == 'disabled' else r['skipped']}")
+            return print(f"playing{' on ' + device if device else ''}")
+        if not call("GET", "/settings").get("enabled", True):  # /render ignores the mute; a fallback must not
+            return print("not played: speech is disabled")
+        SAVE_DIR.mkdir(parents=True, exist_ok=True)
+        for old in SAVE_DIR.glob("*.wav"):  # keep the cache from growing without bound
+            try:
+                if old.stat().st_mtime < time.time() - KEEP_DAYS * 86400:
+                    old.unlink()
+            except FileNotFoundError:  # another speak got there first
+                pass
+        out = SAVE_DIR / f"speak-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}.wav"
+    out = out.expanduser().resolve().with_suffix(".wav")
+    r = call("POST", "/render", {**body, "out": str(out)}, timeout=None)
+    print(f"saved {r['seconds']:.1f}s: afplay '{r['path']}'")
+
+
+if __name__ == "__main__":
+    main()

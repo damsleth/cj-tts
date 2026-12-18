@@ -1,0 +1,11 @@
+.DS_Store
+build/
+.build/
+Speakd.xcodeproj/
+Config/Local.xcconfig
+AGENTS.local.md
+.plans/
+Mac/Info.plist
+.swiftpm/
+xcuserdata/
+__pycache__/

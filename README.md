@@ -1,0 +1,101 @@
+# cj-tts
+
+Local text-to-speech for a Mac with Apple Silicon. Nothing leaves the machine.
+
+- **`speakd`**: a daemon that keeps two models loaded and plays what it is sent: [Caramel-2](https://github.com/naklecha/caramel-2) for English, [Phonon](https://github.com/gradium-ai/xn-ptts) for Norwegian.
+- **`speak`**: the command-line client. `speak "Hello there."`
+- **`speak-reply`**: a Stop hook for coding agents (Claude Code, Codex, omp) that says the lead of each reply.
+- **Speakd.app**: a menu bar app to pause, stop, mute and configure the daemon, with on-screen subtitles of what is being said, karaoke-style if you like.
+
+The [cj-tts skill](https://github.com/damsleth/SKILLS/tree/main/cj-tts) teaches an agent to use it.
+
+## Setup
+
+Needs about 5 GB of free disk, `git`, `uv`, `ffmpeg` and, for the app, Xcode and `xcodegen` (`brew install uv ffmpeg xcodegen`).
+
+### 1. Caramel-2 (English)
+
+```bash
+CARAMEL_HOME="$HOME/code/caramel-2"
+git clone https://github.com/naklecha/caramel-2.git "$CARAMEL_HOME"
+cd "$CARAMEL_HOME"
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -r requirements.txt scipy
+.venv/bin/hf download naklecha/caramel-2 config.json tokenizer.json model.safetensors vocoder.safetensors voices.safetensors --local-dir weights
+```
+
+A checkout elsewhere works when `CARAMEL_HOME` points to it while you run the installer.
+
+### 2. Phonon (Norwegian, optional)
+
+```bash
+uv pip install --python "$CARAMEL_HOME/.venv/bin/python" ptts
+```
+
+The model is gated (CC BY-NC 4.0, non-commercial use only). Accept its terms at <https://huggingface.co/gradium/phonon-40m-no>, log in with `"$CARAMEL_HOME/.venv/bin/hf" auth login`, then download the model (about 160 MB) and both voices once from that shell; `speakd` runs offline from the cache:
+
+```bash
+"$CARAMEL_HOME/.venv/bin/python" -c 'import ptts; t = ptts.TTS("hf://gradium/phonon-40m-no", lang="no"); [t.synth("Hei.", voice=v) for v in ("Hanne", "Morten")]'
+```
+
+Without it English still works, and Norwegian lines fail in the log.
+
+### 3. The daemon and the commands
+
+```bash
+make install        # launchd agent no.damsleth.speakd, plus speak and speak-reply in ~/.local/bin
+speak "It works."
+```
+
+`speakd` starts at login, restarts if it dies, listens on `127.0.0.1:7861` and unloads the models after ten idle minutes. Timings and errors go to `~/Library/Logs/speakd.log`, with the caller and the first words of each job.
+
+### 4. The menu bar app
+
+```bash
+cp Config/Local.xcconfig.example Config/Local.xcconfig   # fill in your team id
+make install-mac                                          # builds Release into /Applications and opens it
+```
+
+## Speaking
+
+```bash
+speak "One line."                       # the voice and language set in the app
+speak -v m -t thinking "Hmm, okay."    # voice f|m; tone normal|thinking|happy|excited|serious|shout
+speak -l no "Hei, dette er en test."   # Norwegian; -l auto detects (the default setting)
+speak - < script.txt                    # one line per row, optionally "voice|tone|text"
+speak -o briefing.wav - < script.txt    # render to a file instead of playing
+speak -i "Now this."                    # interrupt what is playing and clear the queue
+speak --pause | --resume | --stop | --status
+```
+
+Lines queue. The daemon cuts long lines into sentences and spells out numbers, times, dates and acronyms before a model sees them, because Caramel-2 garbles long rows and raw digits. Resume starts again at the sentence that was cut off.
+
+## Spoken agent replies
+
+With `replies: on`, `speak-reply` says the first paragraph of every agent reply (three sentences at most; code, tables, links and paths dropped). Replies from several sessions queue instead of cutting each other off, each carries its source (`claude · myrepo`) into the subtitles, and a session that repeats itself is spoken once. Hook setup per harness is in the skill's `references/replies.md`.
+
+## Settings
+
+The app's Speech tab edits them; they live as `key: value` lines in `~/.config/cj-skills/cj-tts.md`, so an agent or an editor can change them too.
+
+| key | values | default |
+|---|---|---|
+| `enabled` | `on`, `off` | `on` |
+| `replies` | `on`, `off` | `off` |
+| `autoplay` | `all`, `headphones`, `none` | `all` |
+| `language` | `auto`, `en`, `no` | `auto` |
+| `voice` | `f`, `m` | `f` |
+| `speed` | `0.5` to `2.0` | `1.0` |
+| `volume` | `0` to `100` | `100` |
+
+With `autoplay: headphones` or `none`, `speak` renders to `~/Library/Caches/speak/` when it may not play and prints an `afplay` line instead.
+
+Subtitle appearance (position, font, colours, how many words, karaoke, sync offset) is set in the app's Subtitles tab. The highlight is spread over each sentence by letter count, since neither model reports word timings; raise the sync offset if your headphones lag.
+
+## Development
+
+`AGENTS.md` has the layout, the HTTP and event API, and the traps. `make test` runs the Python and Swift tests.
+
+## License
+
+MIT. Caramel-2 and Phonon have their own licenses; Phonon's forbids commercial use.

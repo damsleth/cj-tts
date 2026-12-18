@@ -1,0 +1,36 @@
+name: Speakd
+options:
+  bundleIdPrefix: dev.speakd
+  deploymentTarget:
+    macOS: "26.0"
+  createIntermediateGroups: true
+configFiles:
+  Debug: Config/Base.xcconfig
+  Release: Config/Base.xcconfig
+packages:
+  SpeakKit:
+    path: Packages/SpeakKit
+targets:
+  Speakd:
+    type: application
+    platform: macOS
+    sources: [Mac]
+    dependencies:
+      - package: SpeakKit
+    info:
+      path: Mac/Info.plist
+      properties:
+        SpeakdRepo: $(REPO_SLUG)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+    settings:
+      base:
+        PRODUCT_NAME: Speakd
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).mac
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_LSUIElement: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Speakd
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        ENABLE_HARDENED_RUNTIME: YES
+        SWIFT_VERSION: "5.0"

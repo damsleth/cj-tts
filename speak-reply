@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""speak-reply: say the lead of an agent's final reply out loud through `speak`.
+
+  speak-reply < reply.md              plain markdown on stdin
+  speak-reply < stop-hook-payload     Claude Code / Codex Stop-hook JSON (uses last_assistant_message)
+  speak-reply --source "omp · repo"   label for plain-text callers; a payload labels itself
+
+Does nothing unless "replies: on" is in ~/.config/cj-skills/cj-tts.md, nothing inside an agent-bridge
+call, and nothing when the turn already spoke through the VoiceMode MCP `converse` tool (found in the
+payload's transcript). Keeps the first paragraph, at most 3 sentences and 400 characters, with code,
+tables, links, paths and markdown dropped. speakd picks the language, queues the reply behind whatever
+is playing, and skips a repeat of the same source's last reply.
+Detaches, so a hook returns at once. Per-harness hook setup: the cj-tts skill's references/replies.md.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+CONFIG = Path(os.environ.get("SPEAKD_CONFIG") or Path.home() / ".config/cj-skills/cj-tts.md")
+SPEAK = Path(__file__).resolve().parent / "speak"
+MAX_CHARS, MAX_SENTENCES = 400, 3
+TAIL_BYTES = 4_000_000  # a turn's transcript lines fit in this; older ones are not our turn
+
+EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D]")
+BLOCKS = [
+    re.compile(r"^[ \t]*(```|~~~).*?(^[ \t]*\1[^\n]*$|\Z)", re.M | re.S),  # fenced code, unclosed runs to the end
+    re.compile(r"<(svg|div|table|pre|details|style|script)\b.*?</\1>", re.S | re.I),
+    re.compile(r"^[ \t]*:::.*$", re.M),
+    re.compile(r"^[ \t]*\|.*$", re.M),  # table rows and separators
+    re.compile(r"^[ \t]*#+[ \t].*$", re.M),  # headings: a title is not the lead
+]
+INLINE = [
+    (re.compile(r"!\[[^\]]*\]\([^)]*\)"), ""),  # images
+    (re.compile(r"\[([^\]]+)\]\([^)]*\)"), r"\1"),  # links keep their text
+    (re.compile(r"`[^`\n]*`"), ""),
+    (re.compile(r"<[^>\n]+>"), ""),
+    (re.compile(r"https?://\S+|www\.\S+"), ""),
+    (re.compile(r"(?<![\w.)])(?:~|\.{1,2})?(?:/[\w.@+-]*[\w@+-]){2,}/?"), ""),  # /abs/paths, ~/paths
+    (re.compile(r"\b[\w.-]+(?:/[\w.-]+)+\.\w+\b"), ""),  # rel/paths.ext
+    (re.compile(r"^[ \t]*(>+|[-*+]|\d+[.)])[ \t]+", re.M), ""),  # quotes, bullets
+    (re.compile(r"(\*\*|__|~~)(.+?)\1"), r"\2"),
+    (re.compile(r"(?<!\w)([*_])(\S(?:.*?\S)?)\1(?!\w)"), r"\2"),
+]
+
+
+def speakable(md: str) -> str:
+    """Lead of a markdown reply as plain speech text."""
+    for rx in BLOCKS:
+        md = rx.sub("", md)
+    for rx, sub in INLINE:
+        md = rx.sub(sub, md)
+    md = EMOJI.sub("", md).replace("|", " ")
+    for para in re.split(r"\n\s*\n", md):
+        para = re.sub(r"\s+([.,;:!?])", r"\1", re.sub(r"\s+", " ", para)).strip()
+        if re.search(r"\w", para):
+            break
+    else:
+        return ""
+    out = ""
+    for s in re.split(r"(?<=[.!?])\s+", para)[:MAX_SENTENCES]:
+        if out and len(out) + len(s) >= MAX_CHARS:
+            break
+        out += (" " if out else "") + s
+    return out[:MAX_CHARS].rsplit(" ", 1)[0] if len(out) > MAX_CHARS else out
+
+
+def source(payload: dict) -> str:
+    """"claude · repo" from a Stop-hook payload: the harness from the transcript path, the folder from cwd."""
+    path = str(payload.get("transcript_path") or "")
+    harness = next((h for h in ("claude", "codex", "omp") if f"/.{h}/" in path), "agent")
+    folder = Path(str(payload.get("cwd") or "")).name
+    return f"{harness} · {folder}" if folder else harness
+
+
+def tool_names(line: dict):
+    """Tool-call names in one transcript line: Claude `tool_use` blocks, Codex `function_call` items."""
+    msg = line.get("message")
+    content = msg.get("content") if isinstance(msg, dict) else None
+    for b in content if isinstance(content, list) else []:
+        if isinstance(b, dict) and b.get("type") == "tool_use":
+            yield b.get("name") or ""
+    p = line.get("payload")
+    if isinstance(p, dict) and p.get("type") == "function_call":
+        yield f"{p.get('namespace', '')}{p.get('name', '')}"
+
+
+def is_turn_start(line: dict) -> bool:
+    msg = line.get("message")
+    if line.get("type") == "user" and isinstance(msg, dict):  # Claude: a user line that is not a tool result
+        c = msg.get("content")
+        return isinstance(c, str) or any(isinstance(b, dict) and b.get("type") != "tool_result" for b in c or [])
+    p = line.get("payload")
+    return isinstance(p, dict) and p.get("type") == "task_started"  # Codex
+
+
+def used_voicemode(transcript: str) -> bool:
+    """True when the current turn called a VoiceMode `converse` tool."""
+    try:
+        with open(transcript, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - TAIL_BYTES))
+            lines = f.read().decode(errors="replace").splitlines()
+    except OSError:
+        return False
+    for raw in reversed(lines):
+        try:
+            line = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(line, dict):
+            continue
+        if is_turn_start(line):
+            return False
+        if any("voicemode" in n.lower() and "converse" in n.lower() for n in tool_names(line)):
+            return True
+    return False
+
+
+def main():
+    if os.environ.get("AGENT_BRIDGE"):  # a bridged agent's answer goes to the agent that asked, not the speakers
+        return
+    if not (CONFIG.is_file() and re.search(r"^replies:[ \t]*on[ \t]*$", CONFIG.read_text(), re.M)):
+        return
+    label = sys.argv[2] if sys.argv[1:2] == ["--source"] and len(sys.argv) > 2 else ""
+    raw = sys.stdin.read()
+    try:
+        payload = json.loads(raw) if raw.lstrip().startswith("{") else None
+    except ValueError:
+        payload = None  # markdown that happens to open with a brace
+    if isinstance(payload, dict):
+        raw = payload.get("last_assistant_message")
+        if not isinstance(raw, str) or used_voicemode(str(payload.get("transcript_path") or "")):
+            return
+        label = label or source(payload)
+    text = speakable(raw)
+    if not text:
+        return
+    # As an argument, not a script on stdin: a reply that opens with "#42" is not a comment.
+    # Not waited for: speak may wait on a cold model.
+    subprocess.Popen([str(SPEAK), "--reply", "--source", label or "agent", "--", text], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+if __name__ == "__main__":
+    main()
