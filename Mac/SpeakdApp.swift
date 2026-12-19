@@ -50,11 +50,12 @@ final class AppModel: ObservableObject {
 
   var playing: Bool { reachable && (status.speaking || status.paused) }
 
+  /// A waveform, not a speaker: the system's volume icon sits in the same menu bar.
   var symbol: String {
-    if !reachable { return "speaker.badge.exclamationmark" }
-    if !status.enabled { return "speaker.slash" }
+    if !reachable { return "waveform.badge.exclamationmark" }
+    if !status.enabled { return "waveform.slash" }
     if status.paused { return "pause.circle" }
-    return status.speaking ? "speaker.wave.3.fill" : "speaker.wave.1"
+    return status.speaking ? "waveform.circle.fill" : "waveform"
   }
 
   private func listen() async {
@@ -227,12 +228,6 @@ func clip(_ s: String, _ n: Int) -> String {
 
 func defaultModel(_ lang: String) -> String { lang == "en" ? "Caramel-2" : "Phonon" }
 
-/// The menu's speeds, with the current one among them when the Settings slider left it in between.
-func speeds(with current: Double) -> [Double] {
-  let presets = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
-  return presets.contains(current) ? presets : (presets + [current]).sorted()
-}
-
 /// "Choose Model" for one language, in the menu and in Settings.
 struct ModelChoices: View {
   @ObservedObject var model: AppModel
@@ -248,21 +243,21 @@ struct ModelChoices: View {
   }
 }
 
+/// Status, the controls for what is playing, Recent and Models. Every setting is in the Settings window.
 struct MenuContent: View {
   @ObservedObject var model: AppModel
   @Environment(\.openSettings) private var openSettings
-  @AppStorage("subtitles") private var subtitles = true
-  @AppStorage("karaoke") private var karaoke = true
 
   var body: some View {
     if !model.reachable {
       Text("Daemon not running")
       if !model.problem.isEmpty { Text(model.problem) }
+      Button("Restart Daemon") { model.restartDaemon() }
     } else if model.playing, let job = model.status.job {
       Text(job.source.isEmpty ? (model.status.paused ? "Paused" : "Speaking") : job.source)
       Text(clip(job.text, 60))
     } else {
-      Text("Idle")
+      Text(model.status.enabled ? "Idle" : "Speech is off")
     }
     Divider()
     Button(model.status.paused ? "Resume" : "Pause") { model.post(model.status.paused ? "resume" : "pause") }
@@ -270,26 +265,6 @@ struct MenuContent: View {
     Button("Stop") { model.post("stop") }.disabled(!model.playing)
     Divider()
     Group {
-      Toggle("Speech", isOn: model.setting(\.enabled, "enabled"))
-      Toggle("Spoken agent replies", isOn: model.setting(\.replies, "replies"))
-    }
-    .disabled(!model.reachable)
-    Toggle("Subtitles", isOn: $subtitles)
-    ScreenPicker()
-    Toggle("Karaoke highlight", isOn: $karaoke)
-    Divider()
-    Group {
-      Picker("Language", selection: model.setting(\.language, "language")) {
-        ForEach(["auto", "en", "no"], id: \.self) { Text(languageName($0)).tag($0) }
-      }
-      if !model.lastLang.isEmpty { Text("Last job: \(languageName(model.lastLang))") }
-      Picker("Voice", selection: model.setting(\.voice, "voice")) {
-        Text("Female").tag("f")
-        Text("Male").tag("m")
-      }
-      Picker("Speed", selection: model.setting(\.speed, "speed")) {
-        ForEach(speeds(with: model.settings.speed), id: \.self) { Text("\($0.formatted())×").tag($0) }
-      }
       Menu("Recent") {
         if model.recent.isEmpty { Text("Nothing yet") }
         ForEach(model.recent, id: \.job) { job in
@@ -298,22 +273,18 @@ struct MenuContent: View {
           }
         }
       }
-    }
-    .disabled(!model.reachable)
-    Divider()
-    Text("Models")
-    ForEach(["en", "no"], id: \.self) { lang in
-      let m = model.status.model(lang), error = model.modelError(lang)
-      Menu(model.modelLine(lang)) {
-        if m.loaded {
-          Button("Unload") { model.modelRequest("unload", lang) }
-        } else if !m.busy {
-          Button("Load") { model.modelRequest("load", lang) }
-        }
-        Menu("Choose Model") { ModelChoices(model: model, lang: lang) }.disabled(m.busy)
-        if !error.isEmpty {
-          Divider()
-          Text(clip(error, 90))
+      Menu("Models") {
+        ForEach(["en", "no"], id: \.self) { lang in
+          let m = model.status.model(lang), error = model.modelError(lang)
+          Section(model.modelLine(lang)) {
+            if m.loaded {
+              Button("Unload") { model.modelRequest("unload", lang) }
+            } else if !m.busy {
+              Button("Load") { model.modelRequest("load", lang) }
+            }
+            Menu("Choose Model") { ModelChoices(model: model, lang: lang) }.disabled(m.busy)
+            if !error.isEmpty { Text(clip(error, 90)) }
+          }
         }
       }
     }
@@ -324,7 +295,6 @@ struct MenuContent: View {
       NSApp.activate()
     }
     .keyboardShortcut(",")
-    Button("Restart Daemon") { model.restartDaemon() }
     Button("Quit Speakd") { NSApplication.shared.terminate(nil) }.keyboardShortcut("q")
   }
 }
