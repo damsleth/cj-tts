@@ -22,7 +22,7 @@ Speech settings live in `~/.config/cj-skills/cj-tts.md` as `key: value` lines; o
 | key | values | default | meaning |
 |---|---|---|---|
 | `enabled` | `on`, `off` | `on` | `off`: `/say` plays nothing (`/render` still works) |
-| `replies` | `on`, `off` | `off` | `speak-reply` speaks agent replies |
+| `replies` | `on`, `off` | `off` | `speak-reply` speaks agent replies, only while `Speakd.app` runs and never for a headless `claude -p` |
 | `autoplay` | `all`, `headphones`, `none` | `all` | where `speak` may start playing by itself |
 | `language` | `auto`, `en`, `no` | `auto` | language of lines that do not name one |
 | `voice` | `f`, `m` | `f` | voice of lines that do not name one |

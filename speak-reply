@@ -5,9 +5,10 @@
   speak-reply < stop-hook-payload     Claude Code / Codex Stop-hook JSON (uses last_assistant_message)
   speak-reply --source "omp · repo"   label for plain-text callers; a payload labels itself
 
-Does nothing unless "replies: on" is in ~/.config/cj-skills/cj-tts.md, nothing inside an agent-bridge
-call, and nothing when the turn already spoke through the VoiceMode MCP `converse` tool (found in the
-payload's transcript). Keeps the first paragraph, at most 3 sentences and 400 characters, with code,
+Does nothing unless "replies: on" is in ~/.config/cj-skills/cj-tts.md and the Speakd menu bar app is
+running (a voice with no visible source is unnerving), nothing inside an agent-bridge call or a headless
+`claude -p` run (a script's answer goes to the script), and nothing when the turn already spoke through
+the VoiceMode MCP `converse` tool (found in the payload's transcript). Keeps the first paragraph, at most 3 sentences and 400 characters, with code,
 tables, links, paths and markdown dropped. speakd picks the language, queues the reply behind whatever
 is playing, and skips a repeat of the same source's last reply.
 Detaches, so a hook returns at once. Per-harness hook setup: the cj-tts skill's references/replies.md.
@@ -121,9 +122,12 @@ def used_voicemode(transcript: str) -> bool:
 
 
 def main():
-    if os.environ.get("AGENT_BRIDGE"):  # a bridged agent's answer goes to the agent that asked, not the speakers
+    # A bridged agent's answer goes to the agent that asked, a `claude -p` answer to the script that ran it.
+    if os.environ.get("AGENT_BRIDGE") or os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "sdk-cli":
         return
     if not (CONFIG.is_file() and re.search(r"^replies:[ \t]*on[ \t]*$", CONFIG.read_text(), re.M)):
+        return
+    if subprocess.run(["pgrep", "-qx", "Speakd"]).returncode:  # the app shows who is talking and can stop it
         return
     label = sys.argv[2] if sys.argv[1:2] == ["--source"] and len(sys.argv) > 2 else ""
     raw = sys.stdin.read()

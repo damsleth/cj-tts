@@ -72,7 +72,7 @@ Lines queue. The daemon cuts long lines into sentences and spells out numbers, t
 
 ## Spoken agent replies
 
-With `replies: on`, `speak-reply` says the first paragraph of every agent reply (three sentences at most; code, tables, links and paths dropped). Replies from several sessions queue instead of cutting each other off, each carries its source (`claude · myrepo`) into the subtitles, and a session that repeats itself is spoken once. Hook setup per harness is in the skill's `references/replies.md`.
+With `replies: on`, `speak-reply` says the first paragraph of every agent reply (three sentences at most; code, tables, links and paths dropped). Replies from several sessions queue instead of cutting each other off, each carries its source (`claude · myrepo`) into the subtitles, and a session that repeats itself is spoken once. Replies are spoken only while the menu bar app is running, and never for a headless `claude -p` run. Hook setup per harness is in the skill's `references/replies.md`.
 
 ## Settings
 
