@@ -9,6 +9,7 @@ POST /load     {"lang"} load that language's model now; POST /unload {"lang"} fr
 POST /model    {"lang","model"} switch a language to other weights: a folder, a Hugging Face repo, or "" for the default
 GET  /status   {"enabled","speaking","paused","queued","loaded":{"en","no"},"models":{"en","no"},"job"}
 GET|POST /settings   the speech settings in ~/.config/cj-skills/cj-tts.md
+GET|POST /vocabulary how to say what is written, per language: {"lang","terms":[{"match","say"}]}
 GET  /events   server-sent events for a UI: what is being said and when it becomes audible
 
 Each line is cut into segments of a sentence or two and spelled out (speaktext.py) before a model sees it.
@@ -193,6 +194,79 @@ def save_settings(changes: dict) -> dict:
         tmp.write_text(text)
         tmp.replace(target)
     return load_settings()
+
+
+# --- vocabulary: how to say what is written, one file per language beside CONFIG, read again when it changes --------
+
+VOCABULARY_CACHE = {}
+
+
+def vocabulary_path(lang: str) -> Path:
+    return CONFIG.with_name(f"{CONFIG.stem}.vocabulary.{lang}.txt")
+
+
+def read_vocabulary(lang: str) -> list:
+    try:
+        return speaktext.parse_vocabulary(vocabulary_path(lang).read_text())
+    except OSError:
+        return []
+
+
+def vocabulary(lang: str) -> list:
+    """The language's terms compiled for speaktext.spoken(). A term that does not compile is skipped, never a job."""
+    try:
+        stamp = vocabulary_path(lang).stat().st_mtime_ns
+    except OSError:
+        return []
+    if VOCABULARY_CACHE.get(lang, (None,))[0] != stamp:
+        terms = []
+        for match, say in read_vocabulary(lang):
+            try:
+                terms.append(speaktext.term(match, say))
+            except ValueError as exc:
+                log(f"vocabulary {lang}: {match!r} skipped, {exc}")
+        VOCABULARY_CACHE[lang] = (stamp, terms)
+    return VOCABULARY_CACHE[lang][1]
+
+
+def write_vocabulary(lang: str, pairs: list):
+    notes = [f"Speakd vocabulary, {'Norwegian' if lang == 'no' else 'English'}: how to say what is written.",
+             *speaktext.VOCABULARY_HELP.splitlines(),
+             "Speakd's settings edit this file too, and keep only these notes and the terms."]
+    with SETTINGS_LOCK:
+        target = vocabulary_path(lang).resolve()  # write through a dotfiles symlink, not over it
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(target.name + ".tmp")
+        tmp.write_text("".join(f"# {n}".rstrip() + "\n" for n in notes) + "\n" + speaktext.format_vocabulary(pairs))
+        tmp.replace(target)
+
+
+def save_vocabulary(lang, terms):
+    """Validate and write one language's terms; raises ValueError naming the bad term."""
+    if lang not in ("en", "no"):
+        raise ValueError("lang must be en or no")
+    if not isinstance(terms, list) or len(terms) > 500:
+        raise ValueError("terms must be a list of at most 500")
+    pairs = []
+    for n, t in enumerate(terms, 1):
+        if not (isinstance(t, dict) and isinstance(t.get("match"), str) and isinstance(t.get("say"), str)):
+            raise ValueError(f"term {n} needs match and say strings")
+        if re.search(r'["\n]', t["match"] + t["say"]):
+            raise ValueError(f"term {n} ({t['match']}): no double quotes or line breaks")
+        try:
+            speaktext.term(t["match"], t["say"])
+        except ValueError as exc:
+            raise ValueError(f"term {n} ({t['match']}): {exc}") from None
+        pairs.append((t["match"], t["say"]))
+    write_vocabulary(lang, pairs)
+
+
+def vocabulary_state() -> dict:
+    for lang in ("en", "no"):
+        if not vocabulary_path(lang).exists():  # so there is a file to open, with the notes on how to write one
+            write_vocabulary(lang, [])
+    return {**{lang: [{"match": m, "say": s} for m, s in read_vocabulary(lang)] for lang in ("en", "no")},
+            "files": {lang: str(vocabulary_path(lang)) for lang in ("en", "no")}}
 
 
 class Hub:
@@ -721,7 +795,7 @@ def parse_say(req: dict) -> tuple:
     for text, voice, tone, lang in rows:
         lang = detected if lang == "auto" else lang
         for n, piece in enumerate(speaktext.segments(text)):
-            segments.append({"text": piece, "say": speaktext.spoken(piece, lang), "voice": voice, "tone": tone,
+            segments.append({"text": piece, "say": speaktext.spoken(piece, lang, vocabulary(lang)), "voice": voice, "tone": tone,
                              "lang": lang, "gap": SEGMENT_GAP if n else gap})
     job = {"segments": segments, "source": str(req.get("source") or "")[:80], "reply": bool(req.get("reply", False))}
     return job, bool(req.get("interrupt", False)), best_of
@@ -778,6 +852,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, self.server.speaker.status())
         if self.path == "/settings":
             return self._send(200, load_settings())
+        if self.path == "/vocabulary":
+            return self._send(200, vocabulary_state())
         if self.path == "/events":
             return self._events()
         self._send(404, {"error": "not found"})
@@ -789,7 +865,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in ("/stop", "/pause", "/resume"):
             getattr(speaker, self.path[1:])()
             return self._send(200, {"ok": True})
-        if self.path not in ("/say", "/render", "/settings", "/load", "/unload", "/model"):
+        if self.path not in ("/say", "/render", "/settings", "/vocabulary", "/load", "/unload", "/model"):
             return self._send(404, {"error": "not found"})
         try:
             n = int(self.headers.get("Content-Length", 0))
@@ -811,6 +887,9 @@ class Handler(BaseHTTPRequestHandler):
                 speaker.hub.emit("settings", settings=settings)
                 speaker._status_changed()
                 return self._send(200, settings)
+            if self.path == "/vocabulary":
+                save_vocabulary(req.get("lang"), req.get("terms"))
+                return self._send(200, vocabulary_state())
             job, interrupt, best_of = parse_say(req)
             out = Path(str(req.get("out", "")))
             if self.path == "/render" and not (out.is_absolute() and out.suffix == ".wav"):

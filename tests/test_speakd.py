@@ -64,6 +64,19 @@ class Daemon(unittest.TestCase):
         self.assertIn("replies: on", text)
         self.assertEqual(text.count("autoplay:"), 1)
 
+    def test_vocabulary_round_trip_in_a_file_beside_the_settings(self):
+        terms = [{"match": " MB", "say": "megabytes"}, {"match": "/v(\\d+)/", "say": "version \\1"}]
+        code, state = self.call("POST", "/vocabulary", {"lang": "en", "terms": terms})
+        self.assertEqual((code, state["en"], state["no"]), (200, terms, []))
+        self.assertEqual(self.call("GET", "/vocabulary")[1]["en"], terms)
+        path = Path(state["files"]["en"])
+        self.assertEqual(path.parent, self.config.parent)
+        self.assertIn('" MB" = megabytes', path.read_text())
+        code, body = self.call("POST", "/vocabulary", {"lang": "en", "terms": [{"match": "/(/", "say": "x"}]})
+        self.assertEqual(code, 400)
+        self.assertIn("term 1", body["error"])
+        self.assertEqual(self.call("GET", "/vocabulary")[1]["en"], terms)
+
     def test_bad_settings_are_refused(self):
         for body in ({"speed": 9}, {"voice": "x"}, {"enabled": "maybe"}, {"nope": 1}):
             self.assertEqual(self.call("POST", "/settings", body)[0], 400, body)

@@ -2,6 +2,7 @@
 
 segments(text)       a line cut into pieces short enough for the models to read cleanly
 spoken(text, lang)   the same words as the model should hear them: numbers, times and acronyms spelled out
+term(match, say)     one vocabulary term ("MB" is said "megabytes") compiled for spoken()
 detect(text)         "en" or "no" for a whole reply
 """
 
@@ -172,11 +173,64 @@ def _spoken_no(t: str) -> str:
     return re.sub(r"\b[B-DF-HJ-NP-TV-XZ]{2,5}\b", lambda m: " ".join(m[0]), t)  # vowel-less acronyms, letter by letter
 
 
-def spoken(text: str, lang: str) -> str:
+# --- vocabulary: how to say what is written, per language -----------------------------------------------------------
+
+LETTER = r"[^\W\d_]"
+VOCABULARY_HELP = """\
+One term per line: written = spoken. Lines that start with # are notes.
+  MB = megabytes          Plain text matches whole words, also right after a number: 89 MB, 89MB, not MBA.
+                          Capitals must match when the term has any; a term in lower case matches either.
+  " kr" = " kroner"       Quotes keep a space at an edge. A space at the start or end of the written side
+                          means "a space must be here": it is not replaced.
+  kube* = cube            * stands for the rest of a word.
+  /v(\\d+)\\b/ = version \\1  /.../ is a regular expression (Python's), /.../i ignores case; the spoken side
+                          may use \\1, \\2 for its groups.
+Terms apply from the top, before numbers and acronyms are spelled out. Subtitles keep the written text."""
+
+
+def term(match: str, say: str):
+    """(regex, replacement) for one vocabulary term; ValueError says what is wrong with it."""
+    if not match.strip():
+        raise ValueError("the written side is empty")
+    rx = re.fullmatch(r"/(.+)/(i?)", match)
+    try:
+        if rx:
+            compiled = re.compile(rx[1], re.I if rx[2] else 0)
+            compiled.sub(say, "")  # parses the replacement, so a bad \\3 fails here and not in a job
+            return compiled, say
+        core = match.strip()
+        body = r"\w*".join(re.escape(p) for p in core.split("*"))
+        # A space at an edge asks for a space there; a letter at an edge must not continue into a longer word.
+        before = r"(?<=\s)" if match[0].isspace() else rf"(?<!{LETTER})" if core[0].isalnum() else ""
+        after = r"(?=\s)" if match[-1].isspace() else rf"(?!{LETTER})" if core[-1].isalnum() else ""
+        return re.compile(before + body + after, 0 if core != core.lower() else re.I), say.strip().replace("\\", r"\\")
+    except re.error as exc:
+        raise ValueError(f"not a valid pattern: {exc}") from None
+
+
+def parse_vocabulary(text: str) -> list:
+    """(written, spoken) pairs from a vocabulary file; lines that are not terms are skipped."""
+    out = []
+    for line in text.splitlines():
+        m = re.fullmatch(r'\s*("[^"]*"|[^#\s].*?)\s+=\s+("[^"]*"|.*?)\s*', line)
+        if m:
+            out.append(tuple(v[1:-1] if len(v) > 1 and v[0] == v[-1] == '"' else v for v in m.groups()))
+    return out
+
+
+def format_vocabulary(pairs) -> str:
+    def side(v: str) -> str:
+        return f'"{v}"' if v != v.strip() or not v or v[0] in '#"' or " = " in v else v
+    return "".join(f"{side(m)} = {side(s)}\n" for m, s in pairs)
+
+
+def spoken(text: str, lang: str, vocabulary=()) -> str:
     """Text as the model should hear it. Pause hints (<p:500>) pass through untouched."""
     out = []
     for part in re.split(r"(<p:\d+>)", text):
         if not re.fullmatch(r"<p:\d+>", part):
+            for rx, say in vocabulary:
+                part = rx.sub(say, part)
             for rx, sub in SYMBOLS["no" if lang == "no" else "en"]:
                 part = rx.sub(sub, part)
             if lang != "no":

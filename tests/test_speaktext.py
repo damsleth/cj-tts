@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from speaktext import MAX_SEG, detect, segments, spoken  # noqa: E402
+from speaktext import MAX_SEG, detect, format_vocabulary, parse_vocabulary, segments, spoken, term  # noqa: E402
 
 LONG = ("Two things from the build: the Contoso importer still fails on empty rows and the fix lands on 03.11. "
         "Bob moved the demo in Lillestrøm to 14:15, and the borgermester joins for the last 20 minutes. "
@@ -92,6 +92,40 @@ class Spoken(unittest.TestCase):
     def test_norwegian(self):
         self.assertEqual(spoken("Møtet er 14:30, 15 % ferdig", "no"), "Møtet er fjorten tretti, 15 prosent ferdig")
         self.assertEqual(spoken("kl. 09:05 & HTTP", "no"), "kl. ni null fem og H T T P")
+
+
+class Vocabulary(unittest.TestCase):
+    def say(self, match, say, text, lang="en"):
+        return spoken(text, lang, [term(match, say)])
+
+    def test_a_plain_term_is_a_whole_word(self):
+        self.assertEqual(self.say("MB", "megabytes", "uses 89 MB"), "uses eighty nine megabytes")
+        self.assertEqual(self.say("MB", "megabytes", "uses 89MB."), "uses eighty nine megabytes.")
+        self.assertEqual(self.say("MB", "megabytes", "an MBA, 2 mb"), "an M B A, two mb")
+
+    def test_a_space_at_the_edge_must_be_there_and_stays(self):
+        self.assertEqual(self.say(" MB", "megabytes", "uses 89 MB"), "uses eighty nine megabytes")
+        self.assertEqual(self.say(" MB", "megabyte", "bruker 89 MB nå", "no"), "bruker 89 megabyte nå")
+        self.assertEqual(self.say(" MB", "megabyte", "89MB", "no"), "89MB")
+
+    def test_lower_case_matches_either_case(self):
+        self.assertEqual(self.say("contoso", "con toe so", "Contoso and contoso"), "con toe so and con toe so")
+
+    def test_star_is_the_rest_of_a_word(self):
+        self.assertEqual(self.say("kube*", "cube", "run kubectl and kubelet"), "run cube and cube")
+
+    def test_regex_with_groups(self):
+        self.assertEqual(self.say(r"/v(\d+)\b/", r"version \1", "ship v2 now"), "ship version two now")
+        self.assertEqual(self.say("/readme/i", "read me", "the README"), "the read me")
+
+    def test_bad_terms_say_why(self):
+        for match, say in (("", "x"), ("/(/", "x"), (r"/a/", r"\3")):
+            with self.assertRaises(ValueError):
+                term(match, say)
+
+    def test_file_round_trip_keeps_edges(self):
+        pairs = [(" kr", " kroner"), ("MB", "megabytes"), (r"/v(\d+)/", r"version \1")]
+        self.assertEqual(parse_vocabulary("# a note\n\n" + format_vocabulary(pairs)), pairs)
 
 
 if __name__ == "__main__":
