@@ -100,11 +100,17 @@ final class Overlay: NSObject {
   }
 
   /// A made-up job, timed as if spoken: shows the overlay without any audio.
-  static let sampleLines = ["This is how subtitles look while Speakd talks.",
-                            "Alice asked Bob to read the report out loud, and he did, every last word of it."]
+  /// In the language the voice will speak: `auto` detects per job, and these have to match the model.
+  static func sampleLines(_ lang: String) -> [String] {
+    lang == "no"
+      ? ["Slik ser undertekstene ut mens Speakd snakker.",
+         "Kari ba Ola lese hele rapporten høyt, og det gjorde han, hvert eneste ord."]
+      : ["This is how subtitles look while Speakd talks.",
+         "Alice asked Bob to read the report out loud, and he did, every last word of it."]
+  }
 
-  func sample() {
-    let lines = Self.sampleLines
+  func sample(_ lang: String) {
+    let lines = Self.sampleLines(lang)
     feed(.job(Job(job: -1, source: "sample", segments: lines)))
     var at = Date().timeIntervalSince1970 + 0.2
     for (i, line) in lines.enumerated() {

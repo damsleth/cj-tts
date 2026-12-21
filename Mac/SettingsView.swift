@@ -266,10 +266,12 @@ struct SubtitlesTab: View {
       }
       row("") {
         HStack {
-          Button("Show Sample") { model.overlay.sample() }
+          Button("Show Sample") { model.overlay.sample(model.settings.language) }
             .disabled(!subtitles)
           Button("Play Sample") {
-            model.post("say", ["lines": Overlay.sampleLines.map { ["text": $0] }, "source": "sample"])
+            // The language goes along, so the text and the model that reads it cannot differ.
+            let lang = model.settings.language == "no" ? "no" : "en"
+            model.post("say", ["lines": Overlay.sampleLines(lang).map { ["text": $0] }, "lang": lang, "source": "sample"])
           }
           .disabled(!model.reachable)
         }
