@@ -14,15 +14,26 @@ targets:
   Speakd:
     type: application
     platform: macOS
-    sources: [Mac]
+    sources:
+      - Mac
+      - path: speakd.py
+        buildPhase: resources
+      - path: speaktext.py
+        buildPhase: resources
     dependencies:
       - package: SpeakKit
     info:
       path: Mac/Info.plist
       properties:
         SpeakdRepo: $(REPO_SLUG)
+        CaramelHome: $(CARAMEL_HOME)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+    # uv's libpython and the venv's extension modules are not signed by the app's team.
+    entitlements:
+      path: Mac/Speakd.entitlements
+      properties:
+        com.apple.security.cs.disable-library-validation: true
     settings:
       base:
         PRODUCT_NAME: Speakd

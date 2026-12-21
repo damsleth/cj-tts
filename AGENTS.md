@@ -1,19 +1,19 @@
 # AGENTS.md
 
-Local text-to-speech for a Mac: `speakd` keeps Caramel-2 (English) and Phonon (Norwegian) loaded and plays lines on the speakers; `speak` and `speak-reply` are its command-line clients; `Speakd.app` is a menu bar app that controls the daemon and shows what is being said as subtitles.
+Local text-to-speech for a Mac: `speakd` keeps Caramel-2 (English) and Phonon (Norwegian) loaded and plays lines on the speakers; `speak` and `speak-reply` are its command-line clients; `Speakd.app` is a menu bar app that runs the daemon inside its own process, controls it and shows what is being said as subtitles.
 
 ## Layout and commands
 
-- `speakd.py`: the daemon. HTTP on `127.0.0.1:7861`, one generator thread, audio streamed into one `ffplay` per job. Runs under the Caramel-2 checkout's venv (MLX, `ptts`).
+- `speakd.py`: the daemon. HTTP on `127.0.0.1:7861`, one generator thread, audio streamed into one `ffplay` per job. Runs under the Caramel-2 checkout's venv (MLX, `ptts`): inside `Speakd.app` when installed, as a plain script for development.
 - `speaktext.py`: pure text work with no model imports: sentence splitting, spell-out of numbers and acronyms, language detection. Runs under any `python3`.
 - `speak`, `speak-reply`: clients, standard library only. `SPEAKD_URL` overrides the daemon address.
-- `Mac/`: the menu bar app (SwiftUI `MenuBarExtra`, `Settings` scene, a click-through `NSPanel` for subtitles). It only talks to the daemon over HTTP; it plays no audio.
+- `Mac/`: the menu bar app (SwiftUI `MenuBarExtra`, `Settings` scene, a click-through `NSPanel` for subtitles). `Engine.swift` loads the venv's libpython and runs the bundled `speakd.py` on a thread, so the models' memory is the app's and there is one process. The rest of the app only talks to the daemon over HTTP; it plays no audio. With `SPEAKD_URL` set the app starts no daemon and is a client of that one.
 - `Packages/SpeakKit`: everything in the app that can be pure: event decoding, the server-sent-events parser, subtitle timing. `make test` covers it.
 - `project.yml`: the XcodeGen spec; `Speakd.xcodeproj` and `Mac/Info.plist` are generated and gitignored.
-- `scripts/install.sh`: launchd agent `no.damsleth.speakd` plus the `speak` and `speak-reply` symlinks in `~/.local/bin`.
+- `scripts/install.sh`: the `speak` and `speak-reply` symlinks in `~/.local/bin`; removes the launchd agent older versions ran the daemon as.
 - `make test` (Python and Swift tests), `make mac`, `make run-mac`, `make install-mac`, `make install`.
 
-Develop against a second daemon so the installed one keeps working: `"$CARAMEL_HOME/.venv/bin/python" speakd.py --port 7862`, then `SPEAKD_URL=http://127.0.0.1:7862 ./speak …`. Check speech without using the speakers: `speak -o out.wav`, then transcribe the file.
+`speakd.py` and `speaktext.py` are copied into the app at build time: a change to them reaches the installed daemon with `make install-mac`. Develop against a second daemon so the installed one keeps working: `"$CARAMEL_HOME/.venv/bin/python" speakd.py --port 7862`, then `SPEAKD_URL=http://127.0.0.1:7862 ./speak …`. Check speech without using the speakers: `speak -o out.wav`, then transcribe the file.
 
 ## Settings
 
@@ -73,12 +73,14 @@ All times are Unix seconds (float) on the daemon's clock, which is the app's clo
 - `ffplay` takes 0.3 to 1.1 s to open the audio device, differently on every start, so nothing may assume a fixed player latency: `Player.offset` comes from `ffplay -stats`. Stopped with SIGSTOP it skips ahead when continued, which is why pause ends the player and resume restarts the segment.
 - Check the app as a Release build before installing it (`make install-mac` builds one). A mutable attributed string handed to `boundingRect` crashed the Release build on the first subtitle (`-[__NSSetM length]` inside string drawing) while Debug ran fine, so `Overlay.attributed` returns an immutable copy.
 - MLX arrays belong to the thread that made them: the generator thread alone loads, runs and frees the models. `/load`, `/unload` and `/model` are jobs in its queue for that reason, and they survive `/stop`.
-- The app's file picker gives the app access to a folder, not the daemon, which reads the path itself as a launchd agent. A model in Downloads, Documents, Desktop or on a removable disk can fail there with "cannot read"; keep models elsewhere under the home folder.
 - `UserDefaults.didChangeNotification` does not fire for `defaults write` from another process. To test a subtitle setting from the shell, write it and then start the app.
 - Nothing here can click the menu bar app unless the terminal has Accessibility access. Check overlay placement without it by listing the app's on-screen windows (`CGWindowListCopyWindowInfo`, layer 25) and their bounds.
-- launchd's PATH lacks Homebrew, and launchd has no Hugging Face token; `speakd` falls back to `/opt/homebrew/bin/ffplay` and loads Phonon offline from the hub cache.
+- An app's PATH lacks Homebrew, and it has no Hugging Face token; `speakd` falls back to `/opt/homebrew/bin/ffplay` and loads Phonon offline from the hub cache.
 - Caramel-2 garbles long lines (its README: long text causes most mistakes) and misreads raw digits and capital-letter acronyms. `speaktext.py` exists because of that; keep its tests green.
-- With `KeepAlive` on, a launchd plist that points at a missing `speakd.py` restarts in a loop. Move or rename the daemon and the plist together (`scripts/install.sh`).
+- The daemon is a thread in `Speakd.app`: `speak` works only while the app is open, a crash in Python or MLX takes the menu bar app with it, and restarting the daemon means starting the app again. Python is initialised once per process, so there is no stopping and starting it in place.
+- `sys.exit` in a script that Python runs itself ends the process, here the app. `Engine.swift` runs `speakd.py` through `runpy` inside a `try` for that reason; what ends the daemon lands in `~/Library/Logs/speakd.log`, and its last line shows in the menu.
+- The app is signed with the hardened runtime, which refuses libraries from another team. uv's libpython and the venv's extension modules are such, hence `disable-library-validation` in `project.yml`. Check this with the Release build in `/Applications`, started with `open`.
+- `Engine.swift` finds libpython beside the `home` of the venv's `pyvenv.cfg` (uv, python-build-standalone). A framework Python keeps it elsewhere and is not found.
 
 ## Public repo
 

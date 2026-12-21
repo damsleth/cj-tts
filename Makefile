@@ -33,7 +33,7 @@ install-mac: gen
 	cp -R $(DERIVED)/Build/Products/Release/Speakd.app /Applications/
 	open /Applications/Speakd.app
 
-# The daemon: launchd agent and the speak, speak-reply symlinks.
+# The speak and speak-reply symlinks; removes the launchd agent of older versions.
 install:
 	scripts/install.sh
 

@@ -62,7 +62,7 @@ elif not {"flow_lm", "mimi"} & set(json.load(open(hf_hub_download(repo, "config.
     sys.exit(f"not a Phonon model: the config.json of {repo} describes another kind")
 snapshot_download(repo, revision=rev, allow_patterns=files or None)
 """
-# launchd has no HF token for the gated repo, so read the cache setup fills from a logged-in shell.
+# The app has no HF token for the gated repo, so read the cache setup fills from a logged-in shell.
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 VOICES = {"f": "f", "female": "f", "caramel-2-female": "f", "m": "m", "male": "m", "caramel-2-male": "m"}
 CARAMEL_VOICES = {"f": "caramel-2-female", "m": "caramel-2-male"}
@@ -72,7 +72,7 @@ SEGMENT_GAP = 0.15  # seconds between the segments of one line; the request's ga
 DUPLICATE_WINDOW = 600  # seconds a source's last reply is remembered
 TMP = Path(tempfile.gettempdir()) / "speakd"
 CONFIG = Path(os.environ.get("SPEAKD_CONFIG") or Path.home() / ".config/cj-skills/cj-tts.md")
-# launchd's PATH lacks Homebrew, hence the fallback.
+# An app's PATH lacks Homebrew, hence the fallback.
 FFPLAY = [shutil.which("ffplay") or "/opt/homebrew/bin/ffplay", "-stats", "-nodisp", "-autoexit", "-loglevel", "error",
           "-f", "f32le", "-sample_rate", str(SAMPLE_RATE), "-ch_layout", "mono"]
 PLAYER_CLOCK = re.compile(rb"\s*(nan|-?\d+\.\d+)\s+M-A")  # ffplay -stats: the position of the audio being heard
@@ -387,7 +387,7 @@ class Speaker:
             except OSError as exc:
                 why = f"could not start the download: {exc}"
             if re.search(r"gated|restricted|log in|password|401|403", why, re.I):
-                # launchd gives this daemon no Hugging Face token; a logged-in shell fills the same cache.
+                # The app gives this daemon no Hugging Face token; a logged-in shell fills the same cache.
                 why += f" Run `hf download {repo}` in a logged-in shell, then choose the model again."
             if why:  # the load still gets its try: the repo may be in the cache already
                 job["fetch_error"] = why

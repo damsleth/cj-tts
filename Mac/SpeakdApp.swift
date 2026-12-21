@@ -24,7 +24,13 @@ struct SpeakdApp: App {
 final class AppModel: ObservableObject {
   @Published private(set) var reachable = false
   /// Why the daemon is unreachable, beyond "not running"; empty when nothing to add.
-  @Published private(set) var problem = ""
+  @Published private var httpProblem = ""
+  /// Why the daemon inside the app is not running; empty while it is.
+  @Published private var engineProblem = ""
+  var problem: String { engineProblem.isEmpty ? httpProblem : engineProblem }
+  /// `SPEAKD_URL` names a daemon someone else runs: the app is only its client.
+  let external = ProcessInfo.processInfo.environment["SPEAKD_URL"] != nil
+  private var activity: NSObjectProtocol?
   @Published private(set) var status = Status()
   @Published private(set) var settings = SpeakKit.Settings()
   /// The last ten jobs, newest first.
@@ -45,6 +51,22 @@ final class AppModel: ObservableObject {
     config.timeoutIntervalForRequest = 60
     config.timeoutIntervalForResource = .greatestFiniteMagnitude   // /events is one response for as long as the app runs
     session = URLSession(configuration: config)
+    if !external {
+      // The daemon is this process: a napping menu bar app would stutter mid-sentence.
+      activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Speech")
+      engineProblem = Engine.start { [weak self] in
+        Task { @MainActor in self?.engineProblem = Engine.lastLogLine() }
+      } ?? ""
+      if !engineProblem.isEmpty { FileHandle.standardError.write(Data("speakd: \(engineProblem)\n".utf8)) }
+      NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
+        // The player is a child that would talk on until its buffer is empty.
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+        p.arguments = ["-P", "\(getpid())", "ffplay"]
+        try? p.run()
+        p.waitUntilExit()
+      }
+    }
     Task { await listen() }
   }
 
@@ -61,11 +83,11 @@ final class AppModel: ObservableObject {
   private func listen() async {
     var delay = 1.0
     while true {
-      problem = ""
+      httpProblem = ""
       do {
         let (bytes, response) = try await session.bytes(from: base.appending(path: "events"))
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-          problem = "It answers, but has no /events: an older speakd?"
+          httpProblem = "It answers, but has no /events: an older speakd?"
           throw URLError(.badServerResponse)
         }
         var parser = SSEParser()
@@ -162,8 +184,6 @@ final class AppModel: ObservableObject {
     if !spec.isEmpty { modelRequest("model", lang, model: spec) }
   }
 
-  /// The daemon reads the path itself, so a folder macOS guards (Downloads, Documents, a
-  /// removable disk) can still fail there; it says so in the model's error.
   func chooseModelFile(_ lang: String) {
     NSApp.activate()
     let panel = NSOpenPanel()
@@ -197,11 +217,13 @@ final class AppModel: ObservableObject {
     post("say", body)
   }
 
+  /// The daemon is the app, so restarting it is starting the app again.
   func restartDaemon() {
     let p = Process()
-    p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-    p.arguments = ["kickstart", "-k", "gui/\(getuid())/no.damsleth.speakd"]
+    p.executableURL = URL(fileURLWithPath: "/bin/sh")
+    p.arguments = ["-c", "while kill -0 \(getpid()) 2>/dev/null; do sleep 0.1; done; open \"$0\"", Bundle.main.bundlePath]
     try? p.run()
+    NSApp.terminate(nil)
   }
 
   var launchAtLogin: Bool {
@@ -252,7 +274,7 @@ struct MenuContent: View {
     if !model.reachable {
       Text("Daemon not running")
       if !model.problem.isEmpty { Text(model.problem) }
-      Button("Restart Daemon") { model.restartDaemon() }
+      Button("Restart Speakd") { model.restartDaemon() }
     } else if model.playing, let job = model.status.job {
       Text(job.source.isEmpty ? (model.status.paused ? "Paused" : "Speaking") : job.source)
       Text(clip(job.text, 60))

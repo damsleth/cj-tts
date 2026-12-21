@@ -5,3 +5,5 @@ DEVELOPMENT_TEAM = ABCDE12345
 BUNDLE_ID_PREFIX = com.example.speakd
 // GitHub owner/repo for the link in About.
 REPO_SLUG = example/cj-tts
+// Only if the Caramel-2 checkout is not at ~/code/caramel-2.
+// CARAMEL_HOME = $(HOME)/src/caramel-2

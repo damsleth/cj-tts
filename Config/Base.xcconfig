@@ -5,4 +5,6 @@ CODE_SIGN_STYLE = Automatic
 
 // GitHub owner/repo for the About tab link; empty hides it.
 REPO_SLUG =
+// The Caramel-2 checkout whose .venv runs speakd.py inside the app.
+CARAMEL_HOME = $(HOME)/code/caramel-2
 #include? "Local.xcconfig"

@@ -48,7 +48,7 @@ def call(method: str, path: str, body=None, timeout=10) -> dict:
         sys.exit(f"speak: {e.code} {detail}")
     except urllib.error.URLError as e:
         sys.exit(f"speak: speakd not reachable at {URL} ({e.reason}); "
-                 "check `launchctl print gui/$(id -u)/no.damsleth.speakd`")
+                 "is Speakd.app open? See ~/Library/Logs/speakd.log")
 
 
 VOICES = {"f", "female", "caramel-2-female", "m", "male", "caramel-2-male"}

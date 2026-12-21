@@ -6,6 +6,7 @@ Config/Local.xcconfig
 AGENTS.local.md
 .plans/
 Mac/Info.plist
+Mac/Speakd.entitlements
 .swiftpm/
 xcuserdata/
 __pycache__/

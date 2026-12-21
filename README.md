@@ -2,7 +2,7 @@
 
 Local text-to-speech for a Mac with Apple Silicon. Nothing leaves the machine.
 
-- **`speakd`**: a daemon that keeps two models loaded and plays what it is sent: [Caramel-2](https://github.com/naklecha/caramel-2) for English, [Phonon](https://github.com/gradium-ai/xn-ptts) for Norwegian.
+- **`speakd`**: a daemon, running inside Speakd.app, that keeps two models loaded and plays what it is sent: [Caramel-2](https://github.com/naklecha/caramel-2) for English, [Phonon](https://github.com/gradium-ai/xn-ptts) for Norwegian.
 - **`speak`**: the command-line client. `speak "Hello there."`
 - **`speak-reply`**: a Stop hook for coding agents (Claude Code, Codex, omp) that says the lead of each reply.
 - **Speakd.app**: a menu bar app to pause, stop, mute and configure the daemon, with on-screen subtitles of what is being said, karaoke-style if you like.
@@ -40,21 +40,21 @@ The model is gated (CC BY-NC 4.0, non-commercial use only). Accept its terms at 
 
 Without it English still works, and Norwegian lines fail in the log.
 
-### 3. The daemon and the commands
+### 3. The commands
 
 ```bash
-make install        # launchd agent no.damsleth.speakd, plus speak and speak-reply in ~/.local/bin
-speak "It works."
+make install        # speak and speak-reply in ~/.local/bin
 ```
 
-`speakd` starts at login, restarts if it dies, listens on `127.0.0.1:7861` and unloads the models after ten idle minutes. Timings and errors go to `~/Library/Logs/speakd.log`, with the caller and the first words of each job.
-
-### 4. The menu bar app
+### 4. The menu bar app, which is the daemon
 
 ```bash
 cp Config/Local.xcconfig.example Config/Local.xcconfig   # fill in your team id
 make install-mac                                          # builds Release into /Applications and opens it
+speak "It works."
 ```
+
+`speakd` runs inside the app, in the Caramel-2 venv, so the models' memory shows up as Speakd's and `speak` works while the app is open; turn on Launch at Login in its settings. It listens on `127.0.0.1:7861` and unloads the models after ten idle minutes. Timings and errors go to `~/Library/Logs/speakd.log`, with the caller and the first words of each job. If Caramel-2 is not at `~/code/caramel-2`, set `CARAMEL_HOME` in `Config/Local.xcconfig` before building.
 
 ## Speaking
 
