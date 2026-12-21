@@ -4,6 +4,7 @@ Local text-to-speech for a Mac: `speakd` keeps Caramel-2 (English) and Phonon (N
 
 ## Layout and commands
 
+- `Mac/Assets.xcassets/AppIcon.appiconset`: original waveform icon, generated with `swift scripts/make-icon.swift` (AppKit/CoreGraphics only).
 - `speakd.py`: the daemon. HTTP on `127.0.0.1:7861`, one generator thread, audio streamed into one `ffplay` per job. Runs under the Caramel-2 checkout's venv (MLX, `ptts`): inside `Speakd.app` when installed, as a plain script for development.
 - `speaktext.py`: pure text work with no model imports: sentence splitting, spell-out of numbers and acronyms, language detection. Runs under any `python3`.
 - `speak`, `speak-reply`: clients, standard library only. `SPEAKD_URL` overrides the daemon address.
