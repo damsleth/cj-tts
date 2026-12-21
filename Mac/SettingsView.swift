@@ -192,29 +192,29 @@ struct SubtitlesTab: View {
   private static let families = NSFontManager.shared.availableFontFamilies   // asked once: the tab is rebuilt on every daemon event
 
   var body: some View {
-    Form {
-      LabeledContent("Show:") {
+    // Not a Form: the columns style centred each row by itself, so the labels did not line up.
+    VStack(alignment: .leading, spacing: 18) {
+      row("Show:") {
         VStack(alignment: .leading, spacing: 6) {
           Toggle("Subtitles", isOn: $subtitles)
           HStack {
             Text("On screen")
             ScreenPicker().labelsHidden().frame(width: 260)
           }
-          Toggle("Karaoke highlight", isOn: $karaoke)
+          Toggle("Karaoke-style highlighting", isOn: $karaoke)
           Toggle("Source label", isOn: $showSource)
         }
       }
-      LabeledContent("Position:") {
-        HStack {
+      row("Position:") {
+        VStack(alignment: .leading, spacing: 6) {
           Picker("Position", selection: $position) {
             ForEach(SubtitleStyle.Position.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) }
           }
-          .labelsHidden().frame(width: 150)
+          .labelsHidden().frame(width: 150, alignment: .leading)
           slider("Margin", $margin, 0...120, "\(Int(margin)) pt")
         }
       }
-      .padding(.top, 12)
-      LabeledContent("Font:") {
+      row("Font:") {
         VStack(alignment: .leading, spacing: 6) {
           HStack {
             Picker("Family", selection: $fontFamily) {
@@ -231,8 +231,7 @@ struct SubtitlesTab: View {
           slider("Size", $fontSize, 12...64, "\(Int(fontSize)) pt")
         }
       }
-      .padding(.top, 12)
-      LabeledContent("Colours:") {
+      row("Colours:") {
         VStack(alignment: .leading, spacing: 6) {
           HStack(spacing: 16) {
             ColorPicker("Text", selection: color($textColor), supportsOpacity: false)
@@ -243,40 +242,47 @@ struct SubtitlesTab: View {
           slider("Corners", $cornerRadius, 0...32, "\(Int(cornerRadius)) pt")
         }
       }
-      .padding(.top, 12)
-      LabeledContent("Width:") {
+      row("Width:") {
         slider("Maximum", $maxWidth, 200...1400, "\(Int(maxWidth)) pt")
       }
-      .padding(.top, 12)
-      LabeledContent("Text:") {
+      row("Text:") {
         HStack {
           Picker("Text", selection: $wordMode) {
             Text("Whole sentence").tag(false)
             Text("Words at a time").tag(true)
           }
-          .labelsHidden().pickerStyle(.segmented).frame(width: 260)
+          .labelsHidden().pickerStyle(.segmented).frame(width: 260, alignment: .leading)
           if wordMode {
             Stepper("\(wordCount) words", value: $wordCount, in: 2...40)
           }
         }
       }
-      .padding(.top, 12)
-      LabeledContent("Timing:") {
+      row("Timing:") {
         VStack(alignment: .leading, spacing: 6) {
           slider("Linger", $linger, 0...6, String(format: "%.1f s", linger))
           slider("Sync", $syncOffsetMs, -500...1000, "\(Int(syncOffsetMs)) ms", step: 10)
           note("Positive shows subtitles later. Bluetooth headphones play 150–250 ms late.")
         }
       }
-      .padding(.top, 12)
-      LabeledContent("") {
-        Button("Show Sample") { model.overlay.sample() }
-          .disabled(!subtitles)
+      row("") {
+        HStack {
+          Button("Show Sample") { model.overlay.sample() }
+            .disabled(!subtitles)
+          Button("Play Sample") {
+            model.post("say", ["lines": Overlay.sampleLines.map { ["text": $0] }, "source": "sample"])
+          }
+          .disabled(!model.reachable)
+        }
       }
-      .padding(.top, 12)
     }
-    .formStyle(.columns)
     .padding(24)
+  }
+
+  private func row<Content: View>(_ label: String, @ViewBuilder _ content: () -> Content) -> some View {
+    HStack(alignment: .firstTextBaseline) {
+      Text(label).frame(width: 64, alignment: .trailing)
+      content()
+    }
   }
 
   private func slider(_ label: String, _ value: Binding<Double>, _ range: ClosedRange<Double>, _ shown: String,

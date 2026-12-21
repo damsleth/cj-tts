@@ -100,9 +100,11 @@ final class Overlay: NSObject {
   }
 
   /// A made-up job, timed as if spoken: shows the overlay without any audio.
+  static let sampleLines = ["This is how subtitles look while Speakd talks.",
+                            "Alice asked Bob to read the report out loud, and he did, every last word of it."]
+
   func sample() {
-    let lines = ["This is how subtitles look while Speakd talks.",
-                 "Alice asked Bob to read the report out loud, and he did, every last word of it."]
+    let lines = Self.sampleLines
     feed(.job(Job(job: -1, source: "sample", segments: lines)))
     var at = Date().timeIntervalSince1970 + 0.2
     for (i, line) in lines.enumerated() {
