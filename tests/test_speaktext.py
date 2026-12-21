@@ -15,6 +15,13 @@ class Detect(unittest.TestCase):
     def test_english_with_norwegian_names_is_english(self):
         self.assertEqual(detect(LONG), "en")
 
+    def test_brackets_become_asides_in_english(self):
+        self.assertEqual(spoken("The build works (mostly) on every machine.", "en"),
+                         "The build works, mostly, on every machine.")
+        self.assertEqual(spoken("Alice signed it off (the new lead).", "en"), "Alice signed it off, the new lead.")
+        self.assertEqual(spoken("(half of an aside", "en"), "half of an aside")
+        self.assertEqual(spoken("Bygget virker (stort sett).", "no"), "Bygget virker (stort sett).")
+
     def test_norwegian(self):
         self.assertEqual(detect("Hei Kari, klokka er halv tre og strømmingen fungerer nå."), "no")
         self.assertEqual(detect("Ferdig, alt er pushet."), "no")

@@ -8,8 +8,8 @@
 Does nothing unless "replies: on" is in ~/.config/cj-skills/cj-tts.md and the Speakd menu bar app is
 running (a voice with no visible source is unnerving), nothing inside an agent-bridge call or a headless
 `claude -p` run (a script's answer goes to the script), and nothing when the turn already spoke through
-the VoiceMode MCP `converse` tool (found in the payload's transcript). Keeps the first paragraph, at most 3 sentences and 400 characters, with code,
-tables, links, paths and markdown dropped. speakd picks the language, queues the reply behind whatever
+the VoiceMode MCP `converse` tool (found in the payload's transcript). Keeps the first paragraph, at most 3 sentences and 400 characters, with code blocks,
+tables, links and markdown dropped, and a path cut to its last name. speakd picks the language, queues the reply behind whatever
 is playing, and skips a repeat of the same source's last reply.
 Detaches, so a hook returns at once. Per-harness hook setup: the cj-tts skill's references/replies.md.
 """
@@ -27,6 +27,12 @@ MAX_CHARS, MAX_SENTENCES = 400, 3
 TAIL_BYTES = 4_000_000  # a turn's transcript lines fit in this; older ones are not our turn
 
 EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D]")
+
+
+def _last(m: re.Match) -> str:
+    return m[0].rstrip("/").rsplit("/", 1)[-1]
+
+
 BLOCKS = [
     re.compile(r"^[ \t]*(```|~~~).*?(^[ \t]*\1[^\n]*$|\Z)", re.M | re.S),  # fenced code, unclosed runs to the end
     re.compile(r"<(svg|div|table|pre|details|style|script)\b.*?</\1>", re.S | re.I),
@@ -37,11 +43,11 @@ BLOCKS = [
 INLINE = [
     (re.compile(r"!\[[^\]]*\]\([^)]*\)"), ""),  # images
     (re.compile(r"\[([^\]]+)\]\([^)]*\)"), r"\1"),  # links keep their text
-    (re.compile(r"`[^`\n]*`"), ""),
+    (re.compile(r"`([^`\n]*)`"), r"\1"),  # the words stay: a sentence with its code spans cut out has holes
     (re.compile(r"<[^>\n]+>"), ""),
     (re.compile(r"https?://\S+|www\.\S+"), ""),
-    (re.compile(r"(?<![\w.)])(?:~|\.{1,2})?(?:/[\w.@+-]*[\w@+-]){2,}/?"), ""),  # /abs/paths, ~/paths
-    (re.compile(r"\b[\w.-]+(?:/[\w.-]+)+\.\w+\b"), ""),  # rel/paths.ext
+    (re.compile(r"(?<![\w.)])(?:~|\.{1,2})?(?:/[\w.@+-]*[\w@+-]){2,}/?"), _last),  # /abs/paths, ~/paths: the last name
+    (re.compile(r"\b[\w.-]+(?:/[\w.-]+)+\.\w+\b"), _last),  # rel/paths.ext
     (re.compile(r"^[ \t]*(>+|[-*+]|\d+[.)])[ \t]+", re.M), ""),  # quotes, bullets
     (re.compile(r"(\*\*|__|~~)(.+?)\1"), r"\2"),
     (re.compile(r"(?<!\w)([*_])(\S(?:.*?\S)?)\1(?!\w)"), r"\2"),

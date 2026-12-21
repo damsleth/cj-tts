@@ -179,6 +179,11 @@ def spoken(text: str, lang: str) -> str:
         if not re.fullmatch(r"<p:\d+>", part):
             for rx, sub in SYMBOLS["no" if lang == "no" else "en"]:
                 part = rx.sub(sub, part)
+            if lang != "no":
+                # Caramel-2 garbles a sentence with brackets in it; as an aside between commas it reads cleanly.
+                # One by one, not in pairs: a segment can end inside a parenthesis.
+                part = re.sub(r"\s*[()\[\]]\s*", ", ", part)
             part = _spoken_no(part) if lang == "no" else _spoken_en(part)
         out.append(part)
-    return re.sub(r"\s+([.,;:!?])", r"\1", " ".join("".join(out).split()))
+    text = re.sub(r"\s+([.,;:!?])", r"\1", " ".join("".join(out).split()))
+    return re.sub(r",+(?=[.,;:!?])", "", text).strip(", ")
