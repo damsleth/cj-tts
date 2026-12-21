@@ -39,6 +39,14 @@ final class AppModel: ObservableObject {
   /// Why the daemon turned the last model request down at once, by language.
   @Published private(set) var refused: [String: String] = [:]
 
+  /// How to say what is written, by language; the Vocabulary tab and menu edit it, the daemon keeps it.
+  @Published var terms: [String: [Term]] = [:]
+  @Published var vocabularyLang = "en"
+  @Published private(set) var vocabularyError = ""
+  @Published var settingsTab = "speech"
+  private(set) var vocabularyFiles: [String: String] = [:]
+  private var saving: [String: Task<Void, Never>] = [:]
+
   let base: URL
   let overlay = Overlay()
   private let session: URLSession
@@ -111,6 +119,7 @@ final class AppModel: ObservableObject {
     switch event {
     case .hello(let s, let st):
       refused = [:]
+      loadVocabulary()
       if let s { status = s }
       if let st { settings = st }
     case .status(let s):
@@ -152,6 +161,39 @@ final class AppModel: ObservableObject {
       let said = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
       refused[lang] = said ?? "The daemon answered \(code)."
     }
+  }
+
+  /// Takes the daemon's terms; rows being typed are replaced, so only at a connect or on request.
+  func loadVocabulary() {
+    Task {
+      guard let (data, _) = try? await session.data(from: base.appending(path: "vocabulary")),
+            let state = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+      for lang in ["en", "no"] {
+        terms[lang] = (state[lang] as? [[String: String]] ?? []).map { Term(match: $0["match"] ?? "", say: $0["say"] ?? "") }
+      }
+      vocabularyFiles = state["files"] as? [String: String] ?? [:]
+      vocabularyError = ""
+    }
+  }
+
+  /// Sends one language's terms a moment after the last keystroke. The daemon refuses a list with
+  /// a term it cannot use and keeps the old one; its reason shows under the rows.
+  func saveVocabulary(_ lang: String) {
+    saving[lang]?.cancel()
+    let rows = (terms[lang] ?? []).filter { !$0.match.isEmpty }.map { ["match": $0.match, "say": $0.say] }
+    let r = request("vocabulary", ["lang": lang, "terms": rows])
+    saving[lang] = Task {
+      try? await Task.sleep(for: .milliseconds(300))
+      guard !Task.isCancelled, let (data, response) = try? await session.data(for: r) else { return }
+      let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+      let said = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+      vocabularyError = code == 200 ? "" : said ?? "The daemon answered \(code)."
+    }
+  }
+
+  func addTerm() {
+    settingsTab = "vocabulary"
+    terms[vocabularyLang, default: []].append(Term())
   }
 
   func modelError(_ lang: String) -> String { refused[lang] ?? status.model(lang).error }
@@ -235,6 +277,12 @@ final class AppModel: ObservableObject {
   }
 }
 
+struct Term: Identifiable, Equatable {
+  let id = UUID()
+  var match = ""
+  var say = ""
+}
+
 func languageName(_ code: String) -> String {
   switch code {
   case "en": "English"
@@ -307,6 +355,27 @@ struct MenuContent: View {
             Menu("Choose Model") { ModelChoices(model: model, lang: lang) }.disabled(m.busy)
             if !error.isEmpty { Text(clip(error, 90)) }
           }
+        }
+      }
+      Menu("Vocabulary") {
+        Button("Add Term…") {
+          model.addTerm()
+          openSettings()
+          NSApp.activate()
+        }
+        ForEach(["en", "no"], id: \.self) { lang in
+          let rows = (model.terms[lang] ?? []).filter { !$0.match.isEmpty }
+          if !rows.isEmpty {
+            Section(languageName(lang)) {
+              ForEach(rows.prefix(12)) { Text("\($0.match) → \($0.say)") }
+            }
+          }
+        }
+        Divider()
+        Button("Open Vocabulary…") {
+          model.settingsTab = "vocabulary"
+          openSettings()
+          NSApp.activate()
         }
       }
     }

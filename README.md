@@ -72,7 +72,7 @@ Lines queue. The daemon cuts long lines into sentences and spells out numbers, t
 
 ## Spoken agent replies
 
-With `replies: on`, `speak-reply` says the first paragraph of every agent reply (three sentences at most; code, tables, links and paths dropped). Replies from several sessions queue instead of cutting each other off, each carries its source (`claude · myrepo`) into the subtitles, and a session that repeats itself is spoken once. Replies are spoken only while the menu bar app is running, and never for a headless `claude -p` run. Hook setup per harness is in the skill's `references/replies.md`.
+With `replies: on`, `speak-reply` says the first paragraph of every agent reply (three sentences at most; code blocks, tables and links dropped, a path cut to its last name). Replies from several sessions queue instead of cutting each other off, each carries its source (`claude · myrepo`) into the subtitles, and a session that repeats itself is spoken once. Replies are spoken only while the menu bar app is running, and never for a headless `claude -p` run. Hook setup per harness is in the skill's `references/replies.md`.
 
 ## Settings
 
@@ -91,6 +91,19 @@ The app's Speech tab edits them; they live as `key: value` lines in `~/.config/c
 With `autoplay: headphones` or `none`, `speak` renders to `~/Library/Caches/speak/` when it may not play and prints an `afplay` line instead.
 
 `model_en` and `model_no` hold other weights for a language; set them from the app (Models → Choose Model, a Hugging Face URL or a folder), which has the daemon download, try and only then use them. English takes Caramel-2 weights, Norwegian a Phonon model; other kinds of model do not load. The daemon has no Hugging Face token, so for a gated repo run `hf download owner/name` in a logged-in shell first and then choose it. The same menu loads and unloads each model by hand.
+
+### Vocabulary
+
+When the voice says a word wrong, tell it how: the app's Vocabulary tab (or menu) keeps a list per language of what is written and how to say it, and the daemon applies it before a model sees the text. Subtitles keep the written text.
+
+| Written | Say as | |
+|---|---|---|
+| `MB` | `megabytes` | plain text matches whole words, also right after a number (`89 MB`, `89MB`); capitals must match when the term has any |
+| ` kr` | `kroner` | a space at the start or end means a space must be there |
+| `kube*` | `cube` | `*` stands for the rest of a word |
+| `/v(\d+)/` | `version \1` | between slashes it is a regular expression, with groups; `/…/i` ignores case |
+
+The lists are the files `cj-tts.vocabulary.en.txt` and `cj-tts.vocabulary.no.txt` beside the settings file, one `written = spoken` line per term, with the same notes at the top.
 
 Subtitle appearance (screen, position, font, colours, how many words, karaoke, sync offset) is set in the app's Subtitles tab. Subtitles show on the main screen, one named screen, the screen the mouse is on, or all of them. The highlight is spread over each sentence by letter count, since neither model reports word timings; raise the sync offset if your headphones lag.
 

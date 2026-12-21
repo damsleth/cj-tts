@@ -180,7 +180,7 @@ VOCABULARY_HELP = """\
 One term per line: written = spoken. Lines that start with # are notes.
   MB = megabytes          Plain text matches whole words, also right after a number: 89 MB, 89MB, not MBA.
                           Capitals must match when the term has any; a term in lower case matches either.
-  " kr" = " kroner"       Quotes keep a space at an edge. A space at the start or end of the written side
+  " kr" = kroner         Quotes keep a space at an edge. A space at the start or end of the written side
                           means "a space must be here": it is not replaced.
   kube* = cube            * stands for the rest of a word.
   /v(\\d+)\\b/ = version \\1  /.../ is a regular expression (Python's), /.../i ignores case; the spoken side

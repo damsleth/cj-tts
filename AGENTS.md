@@ -20,6 +20,8 @@ Local text-to-speech for a Mac: `speakd` keeps Caramel-2 (English) and Phonon (N
 
 Speech settings live in `~/.config/cj-skills/cj-tts.md` as `key: value` lines; other lines in the file are kept. The daemon reads the file on every request and is its only writer besides a person or agent editing it by hand. Subtitle appearance is the app's own (`UserDefaults`).
 
+Vocabulary (how to say what is written) is one file per language beside it, `cj-tts.vocabulary.<lang>.txt`, with `written = spoken` lines; `speaktext.VOCABULARY_HELP` is the syntax and heads each file. `spoken()` applies the terms first, then the spell-out. The daemon reads a file again when it changes, and rewrites it whole on `POST /vocabulary`.
+
 | key | values | default | meaning |
 |---|---|---|---|
 | `enabled` | `on`, `off` | `on` | `off`: `/say` plays nothing (`/render` still works) |
@@ -48,6 +50,7 @@ Requests must use host `127.0.0.1:<port>` or `localhost:<port>` and carry no for
   - `/model` downloads a repo first (a child process with `HF_HUB_OFFLINE=0`, off the generator thread), loads it, says a word with both voices, and only then swaps it in and writes `model_<lang>`. A failure leaves the old model and setting alone and puts the reason in `models.<lang>.error`. A saved model that no longer loads falls back to the default with the reason in `error`, so speech never goes silent over it.
 - `GET /status` → `{"enabled","speaking","paused","queued","loaded":{"en":bool,"no":bool},"models":{"en":{"model","state","error"},"no":{…}},"job":{"job","source","lang","voice","text"}|null}`. `state` is `unloaded`, `loaded`, `loading`, `unloading` or `downloading`; `model` is the `model_<lang>` setting.
 - `GET /settings` → `{"enabled":true,"replies":false,"autoplay":"all","language":"auto","voice":"f","speed":1.0,"volume":100,"model_en":"","model_no":""}`. `POST /settings` with any subset of those keys except the two models → the full settings; an invalid value → 400.
+- `GET /vocabulary` → `{"en":[{"match","say"}],"no":[…],"files":{"en":path,"no":path}}`. `POST /vocabulary` `{"lang","terms":[{"match","say"}]}` replaces one language's list → the same object; a term that does not compile → 400 naming it, and nothing is written.
 - `GET /events`: server-sent events, one JSON object per `data:` line, a `: ping` comment every 15 s.
 
 ### Events
@@ -77,6 +80,7 @@ All times are Unix seconds (float) on the daemon's clock, which is the app's clo
 - `UserDefaults.didChangeNotification` does not fire for `defaults write` from another process. To test a subtitle setting from the shell, write it and then start the app.
 - Nothing here can click the menu bar app unless the terminal has Accessibility access. Check overlay placement without it by listing the app's on-screen windows (`CGWindowListCopyWindowInfo`, layer 25) and their bounds.
 - An app's PATH lacks Homebrew, and it has no Hugging Face token; `speakd` falls back to `/opt/homebrew/bin/ffplay` and loads Phonon offline from the hub cache.
+- Caramel-2 garbles an English sentence with parentheses or square brackets in it, so `spoken()` turns each bracket into a comma. Phonon reads them fine.
 - Caramel-2 garbles long lines (its README: long text causes most mistakes) and misreads raw digits and capital-letter acronyms. `speaktext.py` exists because of that; keep its tests green.
 - The daemon is a thread in `Speakd.app`: `speak` works only while the app is open, a crash in Python or MLX takes the menu bar app with it, and restarting the daemon means starting the app again. Python is initialised once per process, so there is no stopping and starting it in place.
 - `sys.exit` in a script that Python runs itself ends the process, here the app. `Engine.swift` runs `speakd.py` through `runpy` inside a `try` for that reason; what ends the daemon lands in `~/Library/Logs/speakd.log`, and its last line shows in the menu.

@@ -5,10 +5,11 @@ struct SettingsView: View {
   @ObservedObject var model: AppModel
 
   var body: some View {
-    TabView {
-      Tab("Speech", systemImage: "speaker.wave.2") { SpeechTab(model: model) }
-      Tab("Subtitles", systemImage: "captions.bubble") { SubtitlesTab(model: model) }
-      Tab("About", systemImage: "info.circle") { AboutTab(model: model) }
+    TabView(selection: $model.settingsTab) {
+      Tab("Speech", systemImage: "speaker.wave.2", value: "speech") { SpeechTab(model: model) }
+      Tab("Vocabulary", systemImage: "character.book.closed", value: "vocabulary") { VocabularyTab(model: model) }
+      Tab("Subtitles", systemImage: "captions.bubble", value: "subtitles") { SubtitlesTab(model: model) }
+      Tab("About", systemImage: "info.circle", value: "about") { AboutTab(model: model) }
     }
     .frame(width: 560)
   }
@@ -165,6 +166,69 @@ struct SpeechTab: View {
     }
     .formStyle(.columns)
     .padding(24)
+  }
+}
+
+/// How to say what is written, one list per language. Every change is saved; the daemon applies it to the next job.
+struct VocabularyTab: View {
+  @ObservedObject var model: AppModel
+
+  var body: some View {
+    let lang = model.vocabularyLang
+    let rows = Binding(get: { model.terms[lang] ?? [] }, set: { model.terms[lang] = $0; model.saveVocabulary(lang) })
+    VStack(alignment: .leading, spacing: 12) {
+      Picker("Language", selection: $model.vocabularyLang) {
+        Text("English").tag("en")
+        Text("Norwegian").tag("no")
+      }
+      .labelsHidden().pickerStyle(.segmented).frame(width: 220)
+      VStack(alignment: .leading, spacing: 3) {
+        note("How the \(languageName(lang)) voice says what is written. Subtitles keep the written text.")
+        note("MB → megabytes: plain text matches whole words, also right after a number (89 MB, 89MB). Capitals must match when the term has any; lower case matches either.")
+        note("A space at the start or end of Written means a space must be there.")
+        note("kube* → cube: * stands for the rest of a word.")
+        note("/v(\\d+)/ → version \\1: between slashes it is a regular expression, and Say as may use its groups. An i after the last slash ignores case.")
+        note("Terms apply from the top, before numbers and acronyms are spelled out.")
+      }
+      HStack {
+        Text("Written").frame(width: 200, alignment: .leading)
+        Text("Say as")
+      }
+      .font(.callout.weight(.medium))
+      ScrollView {
+        VStack(spacing: 6) {
+          ForEach(rows) { $term in
+            HStack {
+              TextField("MB", text: $term.match).frame(width: 200)
+              TextField("megabytes", text: $term.say)
+              Button { model.post("say", ["lines": [["text": term.say]], "lang": lang, "source": "vocabulary"]) } label: {
+                Image(systemName: "speaker.wave.2")
+              }
+              .help("Hear it").disabled(term.say.isEmpty)
+              Button { rows.wrappedValue.removeAll { $0.id == term.id } } label: { Image(systemName: "xmark") }
+                .help("Remove")
+            }
+            .buttonStyle(.borderless)
+          }
+        }
+        .font(.body.monospaced())   // a space at an edge has a width you can see
+        .padding(1)
+      }
+      .frame(height: 200)
+      if !model.vocabularyError.isEmpty {
+        Text(model.vocabularyError).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+      }
+      HStack {
+        Button("Add Term") { model.terms[lang, default: []].append(Term()) }
+        Spacer()
+        Button("Reload") { model.loadVocabulary() }.help("Read the file again, after editing it by hand")
+        Button("Open File") {
+          if let path = model.vocabularyFiles[lang] { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
+        }
+      }
+    }
+    .padding(24)
+    .disabled(!model.reachable)
   }
 }
 
